@@ -1311,8 +1311,8 @@ function mimicCorpse(e) {
 
 // ---- floor drops: each item is one instance of a shared gem (colour = the item's colour, shape = its kind) over a shared additive halo, so a floor costs 2 draw calls
 // whatever it holds. Per floor (floor.items = { list, halo, m: shape id -> {mesh, arr} }, made on the first drop, freed with the floor's group). At most DROPS.cap live; past that the oldest
-// non-quest item goes first (a key, the thief's sack, a mini-boss, boss and mimic hoard are never evicted). Items have no timer: they wait for you. ----
-const DROPS = { cap: 60, max: 80, pick: 1.5, retry: 0.5, bodyT: 30, y: 0.26 };   // metres, seconds
+// non-quest loot goes first (a key, the thief's sack, a mini-boss, boss and mimic hoard are never evicted; what a player dropped only at DROPS.max). Items have no timer: they wait for you. ----
+const DROPS = { cap: 60, max: 80, pick: 1.5, retry: 0.5, bodyT: 30, y: 0.26, toss: 1.1 };   // metres, seconds
 // Shapes: one merged low-poly geometry per category (built once, on first use, shared by every floor), one InstancedMesh per category on a floor made only when
 // an item of that category lies there (normally 2-4 draw calls plus the halo). The old gem is the fallback. Item colour tints the whole shape.
 const DROP_SHAPE = { gem: [0.12, 0.12, 0.12] };                                     // fallback gem scale
@@ -1415,24 +1415,45 @@ function dropRemove(S, i) {                                                     
   L.pop(); S.halo.count = L.length; S.halo.instanceMatrix.needsUpdate = true;
 }
 function dropClear() { const S = floor.items; if (S) { S.list.length = 0; S.halo.count = 0; for (const id in S.m) { S.m[id].arr.length = 0; S.m[id].mesh.count = 0; } } }
-function dropSpawn(d, x, z, quest, rng) {
+function dropSpawn(d, x, z, quest, rng, dropped) {   // dropped: a player put it there. Returns the floor item.
   const S = dropStore(), L = S.list;
-  if (L.length >= DROPS.cap) { let k = L.findIndex(q => !q.q); if (k < 0 && L.length >= DROPS.max) k = 0; if (k >= 0) dropRemove(S, k); }   // (the oldest non-quest item goes; swap-remove, so the order is only roughly oldest-first)
+  if (L.length >= (coop.guest ? DROPS.max : DROPS.cap)) {                          // (a co-op guest follows the host's evictions; swap-remove, so the order is only roughly oldest-first)
+    let k = L.findIndex(q => !q.q && !q.pl);
+    if (k < 0 && L.length >= DROPS.max) k = Math.max(0, L.findIndex(q => !q.q));
+    if (k >= 0) { if (coop.host) coop.pickedUp(L[k]); dropRemove(S, k); }
+  }
   let px = x, pz = z;
   for (let k = 0; k < 4; k++) {                                                    // scatter a little, onto open floor
     const a = rng() * 6.2832, r = 0.25 + rng() * 0.55, tx = x + Math.cos(a) * r, tz = z + Math.sin(a) * r, ti = Math.floor(tz / TILE) * floor.w + Math.floor(tx / TILE);
     if (floor.tiles[ti] === T_FLOOR && !floor.blocked[ti]) { px = tx; pz = tz; break; }
   }
   const id = dropShape(d), M = dropShapeMesh(S, id), sc = id === 'gem' ? DROP_SHAPE.gem : null, k = dropScale(d), isKey = d.type === 'key';
-  const it = { d, x: px, z: pz, q: quest || isKey, col: dropColor(d), yaw: rng() * 6.2832, sh: id, slot: M.arr.length, sx: sc ? sc[0] : k, sy: sc ? sc[1] : k, sz: sc ? sc[2] : k, hs: isKey ? 1.5 : 0.9, fail: false, cd: 0 };
+  const it = { d, x: px, z: pz, q: quest || isKey, col: dropColor(d), yaw: rng() * 6.2832, sh: id, slot: M.arr.length, sx: sc ? sc[0] : k, sy: sc ? sc[1] : k, sz: sc ? sc[2] : k, hs: isKey ? 1.5 : 0.9, fail: false, cd: 0, pl: !!dropped };
   L.push(it); M.arr.push(it); M.mesh.count = M.arr.length; S.halo.count = L.length;
   it.id = S.seq = (S.seq | 0) + 1;                                                 // floor-unique id (the same on both co-op machines for the generated drops)
   dropPlace(S, it); dropSet(S, L.length - 1);
   if (coop.host) coop.dropMade(it);
+  return it;
 }
 function dropAll(list, e, quest) {
   const rng = makeRng((e.seed ^ 0xd209) >>> 0);
   for (const d of list) dropSpawn(d, e.x, e.z, quest, rng);
+}
+// Drop a pack item (inventory screen): it lands on the floor DROPS.toss m ahead, or at your feet against a wall. The dropper takes it back only by holding
+// interact or after stepping away. The descriptor goes through Net.cleanDrop, so tier, charges and stack count survive and nothing unsendable is removed.
+// Returns a note for the screen.
+function dropFromPack(it) {
+  if (coop.down) return 'You are down.';
+  const n = it.n > 99 ? 99 : it.n, d = it.type !== 'key' && Net.cleanDrop(n ? { ...it, n } : it, coopTables());
+  if (!d) return 'That cannot be dropped.';
+  let x = player.x - Math.sin(player.yaw) * DROPS.toss, z = player.z - Math.cos(player.yaw) * DROPS.toss;
+  const ti = Math.floor(z / TILE) * floor.w + Math.floor(x / TILE);
+  if (floor.tiles[ti] !== T_FLOOR || floor.blocked[ti]) { x = player.x; z = player.z; }
+  const note = `Dropped ${itemName(it)}.`;
+  if (it.n > n) it.n -= n; else inv.remove(it);
+  if (coop.guest) coop.dropAsk(d, x, z);
+  else { const f = dropSpawn(d, x - 0.25, z, false, () => 0, true); f.fail = true; f.cd = DROPS.retry; }   // (rng 0: dropSpawn's 0.25 m scatter lands it exactly at x, z)
+  return note;
 }
 // Walk within DROPS.pick m of an item to take it. A full bag leaves it (one message; holding interact tries again every DROPS.retry s). One pass over <= 80 items, no allocations.
 function updateDrops(dt) {
@@ -1948,6 +1969,7 @@ function targetInfo(o) {
 let promptFor = null, promptLocked = false, promptTxt = '';
 const promptNode = document.getElementById('promptText'), barNode = document.getElementById('barFill');
 function updateSearch(dt) {
+  if (coop.on && coop.revivePrompt()) { search = null; return; }                  // co-op: beside a downed partner, interact only revives
   const target = lookTarget();
   const info = target && targetInfo(target);
   if (target && !info.locked && player.keys[KEYS.interact]) {

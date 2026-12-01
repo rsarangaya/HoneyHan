@@ -231,7 +231,7 @@ const Net = (() => {
   // A reliable message -> a fresh object holding only checked fields, or null. role: who SENT it. A message the sender's role may not send is dropped.
   const FROM = {
     host: ['hello', 'start', 'eh', 'sp', 'ln', 'fl', 'cl', 'sm', 'ff', 'ed', 'es', 'xp', 'bd', 'dr', 'dy', 'dg', 'op', 'ps', 'mv', 'gt', 'sg', 'bl', 'go', 'sa', 'dn', 'rv', 'end'],
-    guest: ['ready', 'hit', 'pa', 'wz', 'rg', 'ff', 'dc', 'du', 'op', 'se', 'sr', 'mw', 'sa', 'dn', 'rv', 'end'],
+    guest: ['ready', 'hit', 'pa', 'wz', 'rg', 'ff', 'dc', 'du', 'pd', 'op', 'se', 'sr', 'mw', 'sa', 'dn', 'rv', 'end'],
   };
   for (const r in FROM) FROM[r].push('pr', 'as', 'ag', 'fx', 'bt', 'lk', 'al', 'rp');        // what each player does that the other only has to see
   function cleanMsg(m, role, T) {
@@ -287,7 +287,8 @@ const Net = (() => {
       case 'bl': return nid() && pos() ? o : null;
       case 'xp': if (!put('b', num(m.b, 0, 5000))) return null; o.ex = m.ex ? 1 : 0; return o;
       case 'bd': o.f = m.f ? 1 : 0; return o;
-      case 'dr': if (!(id() && fk() && pos() && put('d', cleanDrop(m.d, T)))) return null; o.q = m.q ? 1 : 0; o.f = m.f ? 1 : 0; return o;
+      case 'dr': if (!(id() && fk() && pos() && put('d', cleanDrop(m.d, T)))) return null; o.q = m.q ? 1 : 0; o.f = m.f ? 1 : 0; o.p = m.p ? 1 : 0; return o;
+      case 'pd': return fk() && pos() && put('d', cleanDrop(m.d, T)) && !['key', 'gold', 'arrows'].includes(o.d.type) ? o : null;   // only what an inventory can drop
       case 'dy': return id() && put('d', cleanDrop(m.d, T)) ? o : null;
       case 'dc': return id() && fk() ? o : null;
       case 'du': return id() ? o : null;

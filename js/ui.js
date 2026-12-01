@@ -153,7 +153,7 @@ const invUI = (() => {
     else if (/^rech\d+$/.test(a)) { const tgt = [inv.equip.weapon, ...inv.pack].find(i => i.id === +a.slice(4)); note = inv.recharge(it, tgt); if (!inv.find(it.id)) sel = null; }
     else if (a === 'sac') { note = inv.sacrifice([inv.equip.weapon, ...inv.pack].find(i => i.base === 'spear'), it); if (!inv.find(it.id)) sel = null; }
     else if (a === 'eat') { inv.eatReq = it; sel = null; return close(); }
-    else if (a === 'drop') { inv.remove(it); sel = null; }
+    else if (a === 'drop') { note = dropFromPack(it); if (!inv.find(it.id)) sel = null; }
     else if (/^q\d$/.test(a)) inv.assignQuick(+a[1], it);
   }
 

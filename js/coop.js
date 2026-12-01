@@ -7,7 +7,7 @@
 // alert marks, shelves, bells, prints, the ally. Per player by design: quest talk and rewards, the shrine, prayer, the shop's stock.
 // Known limits: going back up stairs is sealed; the host's guards do not react to the guest's ally. Everything a peer
 // sends goes through Net.cleanMsg / Net.packetOk first, and no peer string is ever shown or used as markup.
-const COOP = { names: ['Host', 'Guest'], hex: ['#e8a838', '#4aa8ff'], col: [0xe8a838, 0x4aa8ff], stateEvery: 0.05, snapEvery: 1 / 15, snapR: 45, delay: 100 };
+const COOP = { names: ['Host', 'Guest'], hex: ['#e8a838', '#4aa8ff'], col: [0xe8a838, 0x4aa8ff], stateEvery: 0.05, snapEvery: 1 / 15, snapR: 45, delay: 100, reviveR: 2.2, bodyLen: 1.8 };   // reviveR, bodyLen: metres
 
 const coopS = {
   link: null, role: -1, ready: false, status: '', onStatus: null,
@@ -16,7 +16,7 @@ const coopS = {
   rp: { block: false, dash: false, draw: false, zap: false, x: 0, z: 0, vx: 0, vz: 0, yaw: 0, pitch: 0, eye: 1.6, radius: 0.35, crouching: false, sprinting: false, stealthMul: 1, senseMul: 1, tileX: 0, tileY: 0, noiseRadius: 0, on: false, down: false, hp: 1, atk: false, noise: 0, noiseT: 0 },   // the partner as the AI sees it
   av: null, avTrack: new Net.Track(), avSeq: -1, avList: [null], avWind: 0,
   ps: { x: 0, z: 0, yaw: 0, pitch: 0, flags: 0, hp: 1, floor: 0, seq: 0, noise: 0, speed: 0 }, pu: { x: 0, z: 0, yaw: 0, pitch: 0, flags: 0, hp: 1, floor: 0, seq: 0, noise: 0, speed: 0 }, sh: { floor: 0, seq: 0, n: 0 }, se: { nid: 0, x: 0, z: 0, yaw: 0, flags: 0, hp: 0 },
-  seq: 0, putBack: false, hudNum: -1, sT: 0, nT: 0, snapSeq: 0, snapIn: -1, pulseMax: 0, fk: -1,
+  seq: 0, putBack: false, sent: [], hudNum: -1, sT: 0, nT: 0, snapSeq: 0, snapIn: -1, pulseMax: 0, fk: -1,
   noiseEv: { x: 0, z: 0, r: 0 }, nextNid: 1000, bossOut: {}, bossIn: {}, granted: new Map(), rageAt: 0,
   claims: new Net.ClaimBook(), revive: new Net.Revive(3), gate: new Net.StairGate(8), stairMe: false, stairPeer: false,
   byNid: new Map(), byRef: null, hudEl: null, hudTxt: null, hudBar: null, rng: null,
@@ -47,7 +47,7 @@ function coopOpened() {
   coop.on = true; coop.host = coopS.role === 0; coop.guest = coopS.role === 1; coop.down = false;
   coopS.revive.secs = TUNE.coopRevive; coopS.gate.wait = TUNE.coopStairWait;
   coopS.mine.secs = TUNE.coopRevive; coopS.mine.t = 0; coopS.reviving = coopS.peerRevive = false; coopS.lkW = coopS.lkS = null; coopS.look = null; coopS.ally = null; coopS.byRef = null;
-  coopS.claims.reset(); coopS.fk = -1; coopS.snapIn = -1; coopS.avSeq = -1; coopS.rp.on = false; coopS.rp.down = false; coopS.stairMe = coopS.stairPeer = false;
+  coopS.claims.reset(); coopS.sent.length = 0; coopS.fk = -1; coopS.snapIn = -1; coopS.avSeq = -1; coopS.rp.on = false; coopS.rp.down = false; coopS.stairMe = coopS.stairPeer = false;
   if (coop.host) coop.send({ k: 'hello', seed: runSeed, stage: 1, floor: 1, v: 1 });
   coopHud(true);
   if (coopMenu) coopMenu.opened();
@@ -63,6 +63,8 @@ function coopClosed(why) {
   if (coopS.ally && coopS.ally.mesh.parent) coopS.ally.mesh.parent.remove(coopS.ally.mesh);
   coopS.ally = null;
   if (wasGuest) coopTakeover();                                                   // lobby or mid run: puppets must never outlive the link
+  if (wasGuest) for (const p of coopS.sent) if (p.fk === coopFloorKey()) dropSpawn(p.d, p.x - 0.25, p.z, false, () => 0, true).fail = true;   // a drop the host never answered stays here
+  coopS.sent.length = 0;
   if (session.started && state !== 'dead' && state !== 'won') {                   // mid run: the one left carries on alone, and nobody can rejoin
     flash(`${why} Continuing solo.`);
   }
@@ -157,7 +159,7 @@ function coopAvatarStep(dt, now) {
   if (av.mesh.visible !== show) av.mesh.visible = show;
   if (!show) return;
   const tr = coopS.avTrack.at(now - COOP.delay);
-  av.x = tr.x; av.z = tr.z; av.yaw = tr.yaw; av.walkT += tr.speed * dt * 5;
+  av.x = tr.x; av.z = tr.z; if (!av.dead || !rp.down) av.yaw = tr.yaw; av.walkT += tr.speed * dt * 5;
   if (rp.down !== av.dead) { av.dead = rp.down; av.deadT = 0; if (rp.down) av.winding = false; }
   if (av.dead) av.deadT += dt;
   else if (rp.atk) { if (!av.winding) { av.winding = true; av.windT = 0; av.windT_ = TUNE.windup; av.zone = 'body'; } av.windT += dt; if (av.windT > av.windT_ + 0.5) av.windT = 0; }
@@ -263,7 +265,7 @@ coop.tick = function (dt) {
   if (!link || !link.open) return;
   const fk = coopFloorKey();
   if (coop.guest) coopByNid(0);                                                   // (new floor: make its enemies puppets at once)
-  if (fk !== S.fk) { S.plx = S.plz = 1e9; S.peerRevive = false; S.fk = fk; S.granted.clear(); S.claims.reset(); S.stairMe = S.stairPeer = false; S.avTrack.n = 0; rp.on = false; S.snapIn = -1; }
+  if (fk !== S.fk) { S.plx = S.plz = 1e9; S.peerRevive = false; S.fk = fk; S.sent.length = 0; S.granted.clear(); S.claims.reset(); S.stairMe = S.stairPeer = false; S.avTrack.n = 0; rp.on = false; S.snapIn = -1; }
   if (coop.down && inv.hp > 0) inv.hp = 0;
   if (pulse > S.pulseMax) S.pulseMax = pulse;
   // send my state (20 Hz)
@@ -514,7 +516,8 @@ function coopArrows() {                                                         
 coop.downed = function () {                                                       // called by damage() at 0 HP: true = down (the partner can revive), false = the run is over
   const S = coopS;
   if (S.rp.down || !S.link || !S.link.open) { coop.send({ k: 'end' }); coopCloseScreens(); return false; }
-  coop.down = true; inv.hp = 0; cb.atk = null; cb.draw = null; cb.eat = null; cb.zap = null; player.vx = player.vz = 0; player.dashS.on = false; knock.m = 0;
+  coop.down = true; inv.hp = 0; cb.atk = null; cb.draw = null; cb.eat = null; cb.zap = null; player.vx = player.vz = 0; player.dashS.on = false; knock.m = 0; cb.block = false; cb.bash = 0;
+  el('prompt').style.display = 'none';                                            // (an eating or drawing bar would stay up: nothing updates it while down)
   coop.send({ k: 'dn' });
   flash('You are down! Your partner can revive you (hold interact).');
   return true;
@@ -524,7 +527,25 @@ function coopEnd() {
   coopCloseScreens(); state = 'dead'; coop.down = false; document.exitPointerLock();
   hud.overlayText.innerHTML = `<h1>You both fell on stage ${stage}, floor ${floorNum}</h1><p>Click to start a new run.</p>`; hud.overlay.style.display = 'flex';
 }
-const coopNearBody = () => coopS.rp.on && coopS.rp.down && !coop.down && Math.hypot(coopS.rp.x - player.x, coopS.rp.z - player.z) < 2.2;
+// The body tips over backward from the feet (rp.x, rp.z), so its torso and name tag lie up to about 2.5 m away: measure to the whole body, not to the feet.
+function coopNearBody() {
+  const S = coopS, rp = S.rp;
+  if (!rp.on || !rp.down || coop.down) return false;
+  const yaw = S.av ? S.av.yaw : rp.yaw, sx = Math.sin(yaw), sz = Math.cos(yaw), dx = player.x - rp.x, dz = player.z - rp.z;
+  const t = Math.max(0, Math.min(COOP.bodyLen, dx * sx + dz * sz)), ox = dx - sx * t, oz = dz - sz * t;
+  return ox * ox + oz * oz < COOP.reviveR * COOP.reviveR;
+}
+// updateSearch (js/main.js): beside a downed partner the interact key revives, so it shows its own prompt and nothing else is searched or opened. true = handled.
+let coopPromptTxt = '';
+coop.revivePrompt = function () {
+  if (!coopNearBody()) return false;
+  const prompt = el('prompt'), w = Math.round(coopS.revive.frac * 100) + '%';
+  if (prompt.style.display !== 'block' || promptNode.textContent !== coopPromptTxt) {   // (the text is built only when the prompt appears or was overwritten)
+    prompt.style.display = 'block'; promptNode.textContent = coopPromptTxt = `Hold ${keyName(KEYS.interact)}: revive ${COOP.names[1 - coopS.role]}`;
+  }
+  if (barNode.style.width !== w) barNode.style.width = w;
+  return true;
+};
 function coopRevive(dt) {
   const S = coopS, rp = S.rp;
   const near = coopNearBody(), holding = near && !!player.keys[KEYS.interact];
@@ -537,6 +558,7 @@ function coopRevive(dt) {
 }
 function coopRevived() {
   coopS.peerRevive = false; coopS.mine.t = 0; coop.down = false; inv.hp = inv.maxHp * TUNE.coopReviveHp; cb.iframe = 1.5; knock.m = 0;
+  pst.clear(); cb.press = cb.want = cb.dashReq = false; inv.eatReq = inv.zapReq = inv.rageReq = null;   // no stun or queued press carries over
   flash('Your partner revived you.');
 }
 
@@ -581,7 +603,12 @@ coop.bossDown = function (e) { coop.send({ k: 'bd', f: e.final ? 1 : 0 }); };
 const coopDropIdx = id => { const S = floor.items; if (!S) return -1; for (let i = 0; i < S.list.length; i++) if (S.list[i].id === id) return i; return -1; };
 coop.dropMade = function (it) {
   if (!coopS.ready || !coopS.link || !coopS.link.open) return;
-  coop.send({ k: 'dr', f: coopS.putBack ? 1 : 0, fk: coopFloorKey(), id: it.id, d: it.d, x: Math.round(it.x * 100) / 100, z: Math.round(it.z * 100) / 100, q: it.q ? 1 : 0 });
+  coop.send({ k: 'dr', f: coopS.putBack ? 1 : 0, p: it.pl ? 1 : 0, fk: coopFloorKey(), id: it.id, d: it.d, x: Math.round(it.x * 100) / 100, z: Math.round(it.z * 100) / 100, q: it.q ? 1 : 0 });
+};
+// guest: the host puts my dropped item on the floor (and answers with 'dr'), so it exists once, under the host's id
+coop.dropAsk = function (d, x, z) {
+  const p = { fk: coopFloorKey(), d, x: Math.round(x * 100) / 100, z: Math.round(z * 100) / 100 };
+  coopS.sent.push(p); coop.send({ k: 'pd', fk: p.fk, d, x: p.x, z: p.z });
 };
 coop.pickup = function (it) {                                                     // true: this machine may take it now
   if (coop.host) return coopS.claims.claim(it.id, 0);
@@ -771,19 +798,27 @@ function coopMsg(raw) {                                                         
     }
     case 'dr': {                                                                  // guest: a drop appeared
       if (m.fk !== coopFloorKey() || coopDropIdx(m.id) >= 0) return;
-      dropSpawn(m.d, m.x - 0.25, m.z, !!m.q, () => 0);                            // (rng 0: it lands exactly at x, z)
-      const L = floor.items.list, it = L[L.length - 1]; it.id = m.id; if (floor.items.seq < m.id) floor.items.seq = m.id;
-      if (m.f) { it.fail = true; it.cd = DROPS.retry; }                           // put back because my pack was full: retry only on holding interact
+      const it = dropSpawn(m.d, m.x - 0.25, m.z, !!m.q, () => 0, !!m.p);        // (rng 0: it lands exactly at x, z)
+      it.id = m.id; if (floor.items.seq < m.id) floor.items.seq = m.id;
+      if (m.f) { it.fail = true; it.cd = DROPS.retry; if (m.p) S.sent.shift(); }   // my own drop, or put back because my pack was full: retry only on holding interact
       break;
     }
     case 'dc': {                                                                  // host: the guest wants a drop. First claim wins.
       if (m.fk !== coopFloorKey()) return;
       const i = coopDropIdx(m.id);
       if (i < 0 || !Net.meleeOk(Math.hypot(floor.items.list[i].x - rp.x, floor.items.list[i].z - rp.z), DROPS.pick) || !coopS.claims.claim(m.id, 1)) { coop.send({ k: 'dg', id: m.id, no: 1 }); return; }
-      const it = floor.items.list[i]; dropRemove(floor.items, i); S.granted.set(m.id, { d: it.d, q: it.q }); coop.send({ k: 'dy', id: m.id, d: it.d });
+      const it = floor.items.list[i]; dropRemove(floor.items, i); S.granted.set(m.id, { d: it.d, q: it.q, pl: it.pl }); coop.send({ k: 'dy', id: m.id, d: it.d });
+      break;
+    }
+    case 'pd': {                                                                  // host: the guest dropped an item from its pack
+      if (!coop.host) return;
+      if (m.fk !== coopFloorKey()) { coop.send({ k: 'dy', id: 1e9, d: m.d }); return; }   // we changed floor meanwhile: hand it back (no drop has that id)
+      const ok = !rp.on || Math.hypot(m.x - rp.x, m.z - rp.z) < 4;                 // loose range check: else it lands where they stand
+      S.putBack = true; dropSpawn(m.d, (ok ? m.x : rp.x) - 0.25, ok ? m.z : rp.z, false, () => 0, true); S.putBack = false;
       break;
     }
     case 'dy': {                                                                  // guest: it is yours
+      if (m.id === 1e9) S.sent.shift();
       const i = coopDropIdx(m.id); if (i >= 0) dropRemove(floor.items, i);
       const text = inv.add(m.d);
       if (text) { flash('Found ' + text); Sfx.play('pickup'); } else { flash('Pack full: it stays on the floor'); coop.send({ k: 'du', id: m.id }); }
@@ -792,7 +827,7 @@ function coopMsg(raw) {                                                         
     case 'du': {                                                                  // host: the guest's pack was full, put it back down where they stand
       const g = S.granted.get(m.id); if (!g) return;                             // only something the host itself handed over, and only once
       S.granted.delete(m.id);
-      S.rng = S.rng || makeRng(0x5eed); S.putBack = true; dropSpawn(g.d, rp.x, rp.z, g.q, S.rng); S.putBack = false;
+      S.rng = S.rng || makeRng(0x5eed); S.putBack = true; dropSpawn(g.d, rp.x, rp.z, g.q, S.rng, g.pl); S.putBack = false;
       break;
     }
     case 'dg': {                                                                  // a drop is gone (taken), or (no: 1) the host refused my claim
@@ -837,7 +872,7 @@ function coopHud(reset) {
   const num = hp + rv * 128 + (rp.on ? 1 << 20 : 0) + (rp.down ? 1 << 21 : 0) + (coop.down ? 1 << 22 : 0) + (S.stairMe ? 1 << 23 : 0) + (near ? 1 << 24 : 0) + (S.stairPeer ? 1 << 25 : 0) + mine * (1 << 26);
   if (num === S.hudNum) return;                                                   // nothing changed: no strings built, no DOM write
   S.hudNum = num;
-  const txt = !rp.on ? `${COOP.names[1 - S.role]}: elsewhere` : rp.down ? (coop.down ? 'Both down' : near ? `Hold E to revive ${COOP.names[1 - S.role]} ${rv}%` : `${COOP.names[1 - S.role]} is down: go to them`) : `${COOP.names[1 - S.role]} ${hp}%`;
+  const txt = !rp.on ? `${COOP.names[1 - S.role]}: elsewhere` : rp.down ? (coop.down ? 'Both down' : near ? `Hold ${keyName(KEYS.interact)} to revive ${COOP.names[1 - S.role]} ${rv}%` : `${COOP.names[1 - S.role]} is down: go to them`) : `${COOP.names[1 - S.role]} ${hp}%`;
   S.hudTxt.textContent = txt + (coop.down ? (mine ? `  (being revived ${mine}%)` : '  (you are down: wait for a revive)') : S.stairMe ? '  (waiting at the stairs)' : S.stairPeer ? '  (partner is at the stairs)' : '');
   S.hudTxt.style.color = COOP.hex[1 - S.role]; S.hudBar.style.width = (rp.down ? 0 : hp) + '%';
 }
