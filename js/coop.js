@@ -94,6 +94,8 @@ function coopBefore() { if (session.started) throw new Error('Co-op can only be 
 coop.hostInvite = async () => { coopBefore(); coopS.role = 0; return coopLink().createInvite(); };
 coop.hostConnect = async code => { coopBefore(); if (!coopS.link) throw new Error('Create an invite first.'); return coopS.link.acceptAnswer(code); };
 coop.join = async code => { coopBefore(); coopS.role = 1; return coopLink().join(code); };
+coop.hostRoom = async () => { coopBefore(); coopS.role = 0; return coopLink().hostRoom(); };      // by room code (the PeerJS server)
+coop.joinRoom = async code => { coopBefore(); coopS.role = 1; return coopLink().joinRoom(code); };
 coop.leave = () => { if (coopS.link) { const l = coopS.link; coopS.link = null; l.close(); if (coop.on) coopClosed('You left the co-op game.'); } };
 // main.js begin(): a connected lobby waits for the host's Start; starting solo drops any half-made connection.
 coop.beforeStart = () => { if (coop.on) { coopMenu.open(); return false; } coop.leave(); coopMenu.hide(); return true; };
@@ -840,42 +842,53 @@ function coopHud(reset) {
   S.hudTxt.style.color = COOP.hex[1 - S.role]; S.hudBar.style.width = (rp.down ? 0 : hp) + '%';
 }
 
-// ---- menu: Host / Join with copy-paste codes (opened from the welcome screen's Co-op button, js/menu.js) ----
+// ---- menu: Host / Join with a room code, copy-paste codes as the fallback (opened from the welcome screen's Co-op button, js/menu.js) ----
 const coopMenu = (() => {
   const root = document.createElement('div');
   root.style.cssText = 'position:fixed;inset:0;z-index:20;display:none;align-items:center;justify-content:center;background:#000c;font:13px system-ui,sans-serif;color:#eee';
   root.innerHTML = `<div style="width:min(560px,94vw);max-height:96vh;overflow:auto;background:#15130f;border:1px solid #e8c860;padding:14px 16px;box-sizing:border-box">
     <div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:20px;color:#e8c860">Co-op (2 players)</b><button data-a="close">Close</button></div>
-    <p style="opacity:.8;margin:8px 0">Play together online with one friend, friendly fire on. No server: you swap two codes (paste them into a chat). It uses Google's public STUN server, so two players on very strict networks (symmetric NAT) may not be able to connect.</p>
-    <p style="color:#ff9a6a;margin:8px 0">The code you share includes your IP address: share it only with people you trust.</p>
-    <div data-p="pick"><button data-a="host">Host a game</button> <button data-a="join">Join a game</button></div>
+    <p style="opacity:.8;margin:8px 0">Play together online with one friend, friendly fire on. It uses Google's public STUN server, so two players on very strict networks (symmetric NAT) may not be able to connect.</p>
+    <p style="color:#ff9a6a;margin:8px 0">With a room code, your connection details (including your IP address) pass through the free public PeerJS server to your friend. Share the code only with people you trust.</p>
+    <div data-p="pick"><p><button data-a="host">Host a game</button></p>
+      <p><input data-r="roomIn" maxlength="12" placeholder="Room code" autocomplete="off" spellcheck="false" style="width:9em;text-transform:uppercase"> <button data-a="join">Join</button></p>
+      <details><summary style="cursor:pointer;opacity:.7">Manual codes (if the room code does not work)</summary>
+        <p style="opacity:.8">No PeerJS server: you swap two long codes yourselves (paste them into a chat). They include your IP address.</p>
+        <button data-a="mhost">Host with manual codes</button> <button data-a="mjoin">Join with manual codes</button></details></div>
+    <div data-p="room" style="display:none"><p>Tell your friend this room code. The game connects by itself.</p>
+      <input data-r="code" readonly size="7" style="font:bold 28px monospace;letter-spacing:4px"> <button data-a="copyCode">Copy</button></div>
     <div data-p="lobby" style="display:none"><p data-r="lobby"></p><button data-a="start" disabled>Start the run</button></div>
-    <div data-p="host" style="display:none"><p>1. Send this invite code to your friend:</p><textarea data-r="invite" readonly rows="3" style="width:100%;box-sizing:border-box"></textarea><button data-a="copyInvite">Copy</button>
+    <div data-p="mhost" style="display:none"><p>1. Send this invite code to your friend:</p><textarea data-r="invite" readonly rows="3" style="width:100%;box-sizing:border-box"></textarea><button data-a="copyInvite">Copy</button>
       <p>2. Paste the answer code they send back, then connect:</p><textarea data-r="answerIn" rows="3" style="width:100%;box-sizing:border-box"></textarea><button data-a="connect">Connect</button></div>
-    <div data-p="join" style="display:none"><p>1. Paste the invite code from the host:</p><textarea data-r="inviteIn" rows="3" style="width:100%;box-sizing:border-box"></textarea><button data-a="answer">Create answer code</button>
+    <div data-p="mjoin" style="display:none"><p>1. Paste the invite code from the host:</p><textarea data-r="inviteIn" rows="3" style="width:100%;box-sizing:border-box"></textarea><button data-a="answer">Create answer code</button>
       <p>2. Send this answer code back to the host:</p><textarea data-r="answer" readonly rows="3" style="width:100%;box-sizing:border-box"></textarea><button data-a="copyAnswer">Copy</button></div>
     <p data-r="status" style="color:#e8c860;min-height:18px;margin:8px 0 0"></p></div>`;
   document.body.appendChild(root);
   const q = s => root.querySelector(s), r = n => q(`[data-r="${n}"]`), pane = n => q(`[data-p="${n}"]`);
   const say = t => { r('status').textContent = t; };
-  const show = n => { for (const p of ['pick', 'host', 'join', 'lobby']) pane(p).style.display = p === n ? 'block' : 'none'; };
-  for (const ta of root.querySelectorAll('textarea')) { ta.addEventListener('keydown', e => e.stopPropagation()); ta.addEventListener('keyup', e => e.stopPropagation()); }   // typing must not move the player
+  const show = n => { for (const p of ['pick', 'room', 'mhost', 'mjoin', 'lobby']) pane(p).style.display = p === n ? 'block' : 'none'; };
+  for (const ta of root.querySelectorAll('textarea, input')) { ta.addEventListener('keydown', e => e.stopPropagation()); ta.addEventListener('keyup', e => e.stopPropagation()); }   // typing must not move the player
   root.addEventListener('click', e => e.stopPropagation());
   const copy = n => { const t = r(n); t.select(); try { navigator.clipboard.writeText(t.value); say('Copied.'); } catch (err) { document.execCommand && document.execCommand('copy'); say('Copied (or press Ctrl+C).'); } };
   const fail = e => say('Problem: ' + (e && e.message || e));
+  let attempt = 0;                                                                // a cancelled or replaced try must not write over the new one
+  const room = (start, ok) => { const n = ++attempt; coopS.onStatus = say; start().then(v => { if (n === attempt && ok) ok(v); }, e => { if (n === attempt) { show('pick'); fail(e); } }); };
+  r('roomIn').addEventListener('keydown', e => { if (e.key === 'Enter') act.join(); });
   const act = {
-    close() { root.style.display = 'none'; },
+    close() { root.style.display = 'none'; if (!coop.on) { attempt++; coop.leave(); } },   // closing before a partner is connected cancels
     start() { coop.start(); },
-    host() { show('host'); coopS.onStatus = say; say('Creating invite...'); coop.hostInvite().then(c => { r('invite').value = c; }, fail); },
-    join() { show('join'); coopS.onStatus = say; say('Paste the invite code.'); },
-    copyInvite() { copy('invite'); }, copyAnswer() { copy('answer'); },
+    host() { show('room'); r('code').value = ''; room(coop.hostRoom, c => { r('code').value = c; }); },
+    join() { room(() => coop.joinRoom(r('roomIn').value)); },
+    mhost() { attempt++; show('mhost'); coopS.onStatus = say; say('Creating invite...'); coop.hostInvite().then(c => { r('invite').value = c; }, fail); },
+    mjoin() { attempt++; coop.leave(); show('mjoin'); coopS.onStatus = say; say('Paste the invite code.'); },
+    copyCode() { copy('code'); }, copyInvite() { copy('invite'); }, copyAnswer() { copy('answer'); },
     connect() { coop.hostConnect(r('answerIn').value).then(() => say('Connecting...'), fail); },
     answer() { say('Creating answer...'); coop.join(r('inviteIn').value).then(c => { r('answer').value = c; }, fail); },
   };
   root.addEventListener('click', e => { const a = e.target.dataset && e.target.dataset.a; if (a && act[a]) act[a](); });
   const go = q('[data-a="start"]');
   return {
-    open() { if (session.started) return; root.style.display = 'flex'; if (!coop.on) show('pick'); },
+    open() { if (session.started) return; root.style.display = 'flex'; if (!coop.on) { show('pick'); say(''); } },
     hide() { root.style.display = 'none'; },
     opened() {
       show('lobby'); go.disabled = true; go.style.display = coop.host ? '' : 'none';

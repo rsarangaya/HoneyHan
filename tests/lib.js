@@ -1,8 +1,9 @@
 // Shared setup for the in-browser tests (tests/game.*.test.js): a tiny static server, headless Chromium through
 // Playwright (npm i -D playwright && npx playwright install chromium), the page-side helpers `T`, and run().
-// Each test file calls run(title, body) and gets { open, check } in its body.
+// Each test file calls run(title, body) and gets { open, check } in its body. Pointer lock is stubbed, the PeerJS server faked.
 const { chromium } = require('playwright');
 const http = require('http'), fs = require('fs'), path = require('path');
+const { FakePeerServer } = require('./fakepeer');
 
 const root = path.join(__dirname, '..');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript' };
@@ -17,6 +18,9 @@ const server = http.createServer((req, res) => {
   });
 });
 
+
+// Headless Chromium must never ask for pointer lock: on Windows it can clip and trap the user's real mouse cursor.
+const NO_POINTER_LOCK = () => { Element.prototype.requestPointerLock = () => Promise.resolve(); };
 
 // Page-side helpers, installed once per page.
 const HELPERS = () => {
@@ -71,14 +75,21 @@ async function run(title, body, opts = {}) {   // opts.args: extra Chromium flag
   const base = `http://localhost:${server.address().port}/`;
   const browser = await chromium.launch({ args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', ...(opts.args || [])] });
   const errors = [];
+  const peers = new FakePeerServer();                          // stands in for the public PeerJS server: no test touches the real one
   // A fresh page on the given seed, started and with the helpers installed. 320 x 180 keeps software rendering playable.
   const open = async (seed, { start = true } = {}) => {       // start: false leaves the page on the welcome screen (the co-op lobby)
     const page = await browser.newPage({ viewport: { width: 320, height: 180 } });
     page.on('pageerror', e => errors.push(`seed ${seed}: ${e.message}`));
+    await page.addInitScript(NO_POINTER_LOCK);
+    await page.routeWebSocket(/peerjs/, ws => {
+      const c = peers.connect(ws.url(), data => ws.send(data), () => ws.close());
+      ws.onMessage(data => c.message(data));
+      ws.onClose(() => c.closed());
+    });
     await page.goto(`${base}?seed=${seed}&norender=1`);
     await page.waitForFunction(() => window.game && game.floor);
     if (start) {
-      await page.click('#overlay', { position: { x: 5, y: 5 } });         // start the run (pointer lock is refused headless; play goes on)
+      await page.click('#overlay', { position: { x: 5, y: 5 } });         // start the run (pointer lock is stubbed out; play goes on)
       await page.waitForFunction(() => game.state === 'play');
     }
     await page.evaluate(HELPERS);
@@ -106,7 +117,7 @@ async function run(title, body, opts = {}) {   // opts.args: extra Chromium flag
     return { host, guest, ...c };
   };
   try {
-    await body({ open, check, link, startBoth, pair });
+    await body({ open, check, link, startBoth, pair, peers });
     check('no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
   } finally {
     await browser.close();

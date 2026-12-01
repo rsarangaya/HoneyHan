@@ -15,7 +15,7 @@ run('co-op', async ({ open, check, link, startBoth, pair }) => {
   check('nor can a click behind the lobby start the host', await host.evaluate(() => state === 'menu' && !session.started));
   await startBoth(host, guest);
   check('the host presses Start and both begin floor 1 together', await host.evaluate(() => state === 'play' && floorNum === 1 && stage === 1) && await guest.evaluate(() => state === 'play' && floorNum === 1 && stage === 1));
-  const refused = () => Promise.all([coop.hostInvite(), coop.join('HH1opAAAA'), coop.hostConnect('x')].map(p => p.then(() => false, () => true))).then(r => { coopMenu.open(); return r.every(Boolean) && coopMenu && document.querySelector('[data-a="host"]').closest('div[style*="fixed"]').style.display === 'none' && coop.on; });
+  const refused = () => Promise.all([coop.hostInvite(), coop.join('HH1opAAAA'), coop.hostConnect('x'), coop.hostRoom(), coop.joinRoom('ABCDEF')].map(p => p.then(() => false, () => true))).then(r => { coopMenu.open(); return r.every(Boolean) && coopMenu && document.querySelector('[data-a="host"]').closest('div[style*="fixed"]').style.display === 'none' && coop.on; });
   check('once the run has started no one can host, join or rejoin', await host.evaluate(refused) && await guest.evaluate(refused));
   check('codes are short enough to paste into a chat', c.invite.length < 900 && c.answer.length < 900, `invite ${c.invite.length}, answer ${c.answer.length} chars`);
   check('roles: one host, one guest', await host.evaluate(() => coop.host && !coop.guest) && await guest.evaluate(() => coop.guest && !coop.host));

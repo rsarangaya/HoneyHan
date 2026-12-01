@@ -1,5 +1,5 @@
-// Co-op networking (2 players, WebRTC, copy-paste signaling: no server). Pure helpers (codes, packets, interpolation, rules) plus the Link
-// (RTCPeerConnection + two data channels). Loaded before main.js; `coop` is the one flag the game checks, so solo play costs a boolean.
+// Co-op networking (2 players, WebRTC). Signaling: a 6-character room code through the free public PeerJS server, or long codes copied by
+// hand (no server). Pure helpers (codes, packets, interpolation, rules), the Signal socket and the Link (RTCPeerConnection + two data channels). Loaded before main.js; `coop` is the one flag the game checks, so solo play costs a boolean.
 // STUN only (stun.l.google.com), no TURN: two players behind strict (symmetric) NATs may not be able to connect.
 const coop = { on: false, host: false, guest: false, down: false };
 
@@ -317,14 +317,81 @@ const Net = (() => {
     return false;
   }
 
+  // ---- room codes: signaling through the public PeerJS server, a hand-written client of its WebSocket protocol (no library) ----
+  // The server answers OPEN, ID-TAKEN or ERROR, then relays { type, dst, payload } to the peer `dst`, adding `src`. A message for an id
+  // that is not connected comes back as EXPIRE after a few seconds. We send only OFFER (guest), ANSWER (host) and HEARTBEAT.
+  // The public server is stricter than the published peerjs-server: it CLOSES the sender's socket unless the payload looks like PeerJS's
+  // own (checked 2026-11-30: OFFER needs sdp, type, connectionId, label, serialization; ANSWER sdp, type, connectionId; a client LEAVE
+  // is refused). The SDP is the compacted one (as in the manual codes) and gets the same sdpOk check. Used only until the channels open.
+  const signal = { url: 'wss://0.peerjs.com/peerjs?key=peerjs', version: '1.5.4', beatMs: 5000, openMs: 10000, joinMs: 20000 };   // (mutable for tests)
+  const PEER_PREFIX = 'honeyhan-', ROOM_ABC = '23456789ABCDEFGHJKMNPQRSTUVWXYZ', ROOM_LEN = 6, MAX_SIGNAL = 8192;   // no 0 O 1 I L
+  const ROOM_RE = new RegExp('^[' + ROOM_ABC + ']{' + ROOM_LEN + '}$');
+  const CONN_ID = 'dc_honeyhan', FULL_ID = 'dc_full';                                       // FULL_ID: the host's "already taken" answer
+  const SIG_TYPES = ['OPEN', 'ID-TAKEN', 'ERROR', 'OFFER', 'ANSWER', 'LEAVE', 'EXPIRE'];
+  const NO_SERVER = 'Cannot reach the connection server. Try again later, or use manual codes.';
+  const NO_CONNECT = 'Could not connect to your friend (a strict network can block it). Try again.';
+  function randomCode(n) {                                                                   // unbiased: bytes past the last whole multiple are drawn again
+    const max = 256 - 256 % ROOM_ABC.length, b = new Uint8Array(32); let s = '';
+    while (s.length < n) { crypto.getRandomValues(b); for (let i = 0; i < b.length && s.length < n; i++) if (b[i] < max) s += ROOM_ABC[b[i] % ROOM_ABC.length]; }
+    return s;
+  }
+  const cleanRoom = text => { const c = String(text).slice(0, 32).replace(/[\s-]/g, '').toUpperCase(); return ROOM_RE.test(c) ? c : null; };
+  function signalMsg(data) {                                                                 // untrusted server text -> { type, src, sdp, full } or null
+    if (typeof data !== 'string' || data.length > MAX_SIGNAL) return null;
+    let m;
+    try { m = JSON.parse(data); } catch (e) { return null; }
+    if (!m || typeof m !== 'object' || !SIG_TYPES.includes(m.type)) return null;
+    const p = m.payload, sdp = p && p.sdp && p.sdp.sdp;
+    return { type: m.type, src: typeof m.src === 'string' && m.src.length <= 64 ? m.src : '', sdp: typeof sdp === 'string' ? sdp : '', full: !!p && p.connectionId === FULL_ID };
+  }
+  // an SDP from outside is never used as it came: only the checked fields are kept and rewritten ('' when they do not check out)
+  const cleanSdp = (text, type) => { const o = compactSdp(text); return sdpOk(o) ? expandSdp(o, type) : ''; };
+  function signalPayload(type, sdp, connectionId = CONN_ID) {
+    const p = { sdp: { type, sdp }, type: 'data', connectionId };
+    if (type === 'offer') { p.label = connectionId; p.reliable = true; p.serialization = 'json'; }
+    return p;
+  }
+  class Signal {                                                                             // one socket under one peer id, with its heartbeat
+    constructor(id) {
+      this.onMsg = null; this.onDown = null; this.ws = null; this.beat = 0; this.openT = 0; this.settle = null;
+      this.ready = new Promise((res, rej) => {                                               // true: registered; false: the id is taken
+        this.settle = (ok, why) => {
+          this.settle = null; clearTimeout(this.openT);
+          if (why || !ok) this.close();
+          if (why) rej(new Error(why)); else res(ok);
+        };
+        try { this.ws = new WebSocket(`${signal.url}&id=${id}&token=${randomCode(12)}&version=${signal.version}`); } catch (e) { this.settle(false, NO_SERVER); return; }
+        this.openT = setTimeout(() => this.settle(false, NO_SERVER), signal.openMs);
+        this.ws.onerror = this.ws.onclose = () => { if (this.settle) this.settle(false, NO_SERVER); else { const f = this.onDown; this.close(); if (f) f(); } };
+        this.ws.onmessage = ev => {
+          const m = signalMsg(ev.data);
+          if (!m) return;
+          if (!this.settle) { if (this.onMsg) this.onMsg(m); return; }
+          if (m.type === 'OPEN') { this.beat = setInterval(() => this._send({ type: 'HEARTBEAT' }), signal.beatMs); this.settle(true); }
+          else if (m.type === 'ID-TAKEN') this.settle(false);
+          else if (m.type === 'ERROR') this.settle(false, NO_SERVER);
+        };
+      });
+    }
+    _send(o) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(o)); }
+    send(type, dst, sdp, connectionId) { this._send({ type, dst, payload: signalPayload(type.toLowerCase(), sdp, connectionId) }); }
+    close() {
+      if (this.settle) { this.settle(false, 'Cancelled.'); return; }                          // (settle closes the socket)
+      clearInterval(this.beat); clearTimeout(this.openT); this.onMsg = this.onDown = null;
+      const ws = this.ws; this.ws = null;
+      if (ws) { ws.onmessage = ws.onerror = ws.onclose = null; try { ws.close(); } catch (e) { /* already closed */ } }
+    }
+  }
+
   // ---- the connection ----
   class Link {
     constructor(h) {                                                                         // h: { onRel(obj), onState(DataView), onStatus(text), onOpen(), onClose(why) }
       this.h = h; this.early = []; this.pc = null; this.rel = null; this.unrel = null; this.open = false; this.lastRx = 0; this.hbT = 0; this.timer = 0; this.closed = false;
+      this.sig = null; this.peer = ''; this.joinT = 0;                                       // room-code signaling only
     }
     _make() {
       const pc = this.pc = new RTCPeerConnection({ iceServers: STUN });
-      pc.onconnectionstatechange = () => { const s = pc.connectionState; if (s === 'failed' || s === 'closed') this._lost('Connection lost.'); };   // 'disconnected' is often brief: it gets until the heartbeat time-out
+      pc.onconnectionstatechange = () => { const s = pc.connectionState; if (s === 'failed' || s === 'closed') this._lost(this.open ? 'Connection lost.' : NO_CONNECT); };   // 'disconnected' is often brief: it gets until the heartbeat time-out
       return pc;
     }
     _wire(ch, reliable) {
@@ -344,6 +411,7 @@ const Net = (() => {
     _chOpen() {
       if (this.closed || this.open || !this.rel || !this.unrel || this.rel.readyState !== 'open' || this.unrel.readyState !== 'open') return;
       this.open = true; this.lastRx = performance.now(); this.hbT = 0;
+      this._unsignal();                                                                      // done with the server: socket and heartbeat go
       this.timer = setInterval(() => { if (!this.open) return; if (performance.now() - this.lastRx > HB_TIMEOUT) this._lost('Your partner stopped responding.'); else if ((this.hbT += 1) % 2 === 0) this.send({ k: 'pg' }); }, 1000);
       this.h.onStatus('Connected.'); this.h.onOpen();
       for (const o of this.early.splice(0)) this.h.onRel(o);
@@ -357,15 +425,30 @@ const Net = (() => {
         pc.addEventListener('icegatheringstatechange', ch);
       });
     }
-    async createInvite() {                                                                   // host: -> code to give the guest
-      this.h.onStatus('Gathering connection info...');
+    _alive() { if (this.closed) throw new Error('Cancelled.'); }
+    async _offer() {                                                                         // -> offer SDP; opens the two data channels
       const pc = this._make();
       this._wire(pc.createDataChannel('rel', { ordered: true }), true);
       this._wire(pc.createDataChannel('state', { ordered: false, maxRetransmits: 0 }), false);
       await pc.setLocalDescription(await pc.createOffer());
       await this._gathered(pc);
+      this._alive();
+      return pc.localDescription.sdp;
+    }
+    async _answer(sdp) {                                                                     // the other side's offer -> answer SDP
+      const pc = this._make();
+      pc.ondatachannel = ev => this._wire(ev.channel, ev.channel.label === 'rel');
+      await pc.setRemoteDescription({ type: 'offer', sdp });
+      await pc.setLocalDescription(await pc.createAnswer());
+      await this._gathered(pc);
+      this._alive();
+      return pc.localDescription.sdp;
+    }
+    async createInvite() {                                                                   // host: -> code to give the guest
+      this.h.onStatus('Gathering connection info...');
+      const code = await encodeCode(await this._offer(), 'offer');
       this.h.onStatus('Send the invite code to your partner, then paste their answer code.');
-      return encodeCode(pc.localDescription.sdp, 'offer');
+      return code;
     }
     async acceptAnswer(code) {                                                               // host: the guest's answer code
       const d = await decodeCode(code);
@@ -377,24 +460,87 @@ const Net = (() => {
       const d = await decodeCode(code);
       if (d.type !== 'offer') throw new Error('That is an answer code. Paste the INVITE code from the host.');
       this.h.onStatus('Gathering connection info...');
-      const pc = this._make();
-      pc.ondatachannel = ev => this._wire(ev.channel, ev.channel.label === 'rel');
-      await pc.setRemoteDescription({ type: 'offer', sdp: d.sdp });
-      await pc.setLocalDescription(await pc.createAnswer());
-      await this._gathered(pc);
+      const answer = await encodeCode(await this._answer(d.sdp), 'answer');
       this.h.onStatus('Send the answer code back to the host. Connecting...');
-      return encodeCode(pc.localDescription.sdp, 'answer');
+      return answer;
+    }
+    // ---- by room code: the guest offers, the host answers. Both resolve once under way; later failures go to onClose. ----
+    async _signal(id) {                                                                      // -> true when registered under id, false if taken
+      this._alive();
+      const sig = this.sig = new Signal(id);
+      const ok = await sig.ready;
+      this._alive();
+      return ok;
+    }
+    _unsignal() { clearTimeout(this.joinT); if (this.sig) { const s = this.sig; this.sig = null; s.close(); } }
+    _deadline() { this.joinT = setTimeout(() => this._lost(NO_CONNECT), signal.joinMs); }
+    async hostRoom() {                                                                       // host: -> the room code to tell the friend
+      try {
+        this.h.onStatus('Getting a room code...');
+        for (let tries = 0; tries < 5; tries++) {
+          const room = randomCode(ROOM_LEN);
+          if (!await this._signal(PEER_PREFIX + room)) continue;
+          this.sig.onMsg = m => this._hostMsg(m);
+          this.sig.onDown = () => { if (!this.peer) this._lost('Lost the connection server. Host again for a new code.'); };
+          this.h.onStatus('Waiting for your friend to join...');
+          return room;
+        }
+        throw new Error('Could not get a free room code. Try again.');
+      } catch (e) { this.close(); throw e; }
+    }
+    async _hostMsg(m) {
+      if (!m.src || !this.sig) return;
+      if (m.type === 'LEAVE') { if (m.src === this.peer) this._lost('Your friend left before the connection was made. Host again.'); return; }
+      if (m.type !== 'OFFER') return;
+      if (this.peer) { if (m.src !== this.peer) this.sig.send('ANSWER', m.src, 'v=0\r\n', FULL_ID); return; }   // only the first joiner gets in
+      const offer = cleanSdp(m.sdp, 'offer');
+      if (!offer) return;                                                                    // a damaged offer: ignored, keep waiting
+      this.peer = m.src;
+      this.h.onStatus('Friend found. Connecting...');
+      this._deadline();
+      try {
+        const answer = cleanSdp(await this._answer(offer), 'answer');
+        if (this.sig) this.sig.send('ANSWER', this.peer, answer);
+      } catch (e) { this._lost(NO_CONNECT); }
+    }
+    async joinRoom(text) {                                                                   // guest: the code the host reads out
+      try {
+        const room = cleanRoom(text);
+        if (!room) throw new Error('A room code is 6 letters and numbers. Check it and try again.');
+        this.h.onStatus('Contacting the connection server...');
+        if (!await this._signal(PEER_PREFIX + 'g-' + randomCode(12))) throw new Error(NO_SERVER);
+        let down = false, answered = false;
+        this.sig.onDown = () => { down = true; };                                            // dropped while we were gathering
+        const offer = cleanSdp(await this._offer(), 'offer'), host = PEER_PREFIX + room;
+        if (down) throw new Error(NO_SERVER);
+        this.sig.onDown = () => { if (!answered) this._lost(NO_SERVER); };
+        this.sig.onMsg = async m => {
+          if (m.src !== host || answered) return;
+          if (m.type === 'EXPIRE') this._lost('No game found with that code. Check it, and that the host is still waiting.');
+          else if (m.type === 'LEAVE') this._lost('The host has gone. Ask for a new code.');
+          else if (m.type === 'ANSWER') {
+            if (m.full) { this._lost('That game already has a player.'); return; }
+            const sdp = cleanSdp(m.sdp, 'answer');
+            if (!sdp) return;
+            answered = true; this.h.onStatus('Game found. Connecting...');
+            try { await this.pc.setRemoteDescription({ type: 'answer', sdp }); } catch (e) { this._lost(NO_CONNECT); }
+          }
+        };
+        this.h.onStatus('Looking for the game...');
+        this._deadline();
+        this.sig.send('OFFER', host, offer);
+      } catch (e) { this.close(); throw e; }
     }
     send(o) { if (this.open && this.rel.readyState === 'open') this.rel.send(JSON.stringify(o)); }
     sendState(view) { if (this.open && this.unrel.readyState === 'open') this.unrel.send(view); }
     _lost(why) { if (this.closed) return; this.close(); this.h.onClose(why); }
     close() {
-      this.closed = true; this.open = false; clearInterval(this.timer);
+      this.closed = true; this.open = false; clearInterval(this.timer); this._unsignal();
       for (const ch of [this.rel, this.unrel]) if (ch) { ch.onmessage = ch.onclose = ch.onopen = null; try { ch.close(); } catch (e) { /* already closed */ } }
       if (this.pc) { this.pc.onconnectionstatechange = null; try { this.pc.close(); } catch (e) { /* already closed */ } }
     }
   }
 
-  return { Link, STUN, STATES, F, E, SNAP_MAX, T_PLAYER, T_SNAP, compactSdp, expandSdp, encodeCode, decodeCode, packPlayer, unpackPlayer, snapBegin, snapAdd, snapEnd, snapHead, snapAt, sendView, kindOf, Track, angDiff, ffDamage, xpInRange, meleeOk, ClaimBook, Revive, StairGate, cleanDrop, cleanMsg, packetOk, sdpOk, BOSS_ST, BOSS_LEN, T_BOSS, ZONES, packBoss, unpackBoss, T_ALLY, packAlly, unpackAlly };
+  return { Link, Signal, signal, signalMsg, signalPayload, cleanSdp, cleanRoom, randomCode, ROOM_ABC, ROOM_LEN, PEER_PREFIX, STUN, STATES, F, E, SNAP_MAX, T_PLAYER, T_SNAP, compactSdp, expandSdp, encodeCode, decodeCode, packPlayer, unpackPlayer, snapBegin, snapAdd, snapEnd, snapHead, snapAt, sendView, kindOf, Track, angDiff, ffDamage, xpInRange, meleeOk, ClaimBook, Revive, StairGate, cleanDrop, cleanMsg, packetOk, sdpOk, BOSS_ST, BOSS_LEN, T_BOSS, ZONES, packBoss, unpackBoss, T_ALLY, packAlly, unpackAlly };
 })();
 if (typeof module !== 'undefined') module.exports = { Net, coop };

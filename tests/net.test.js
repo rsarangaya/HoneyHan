@@ -117,6 +117,37 @@ const SDP = ['v=0', 'o=- 123 2 IN IP4 127.0.0.1', 's=-', 't=0 0', 'a=group:BUNDL
   const al = Net.packAlly(3, 10.5, 20.25, 1, 2), av = dv(al), ar = Net.unpackAlly(av, {});
   check('ally packet round trip (9 bytes)', al === 9 && Net.packetOk(av) && ar.floor === 3 && near(ar.x, 10.5, 0.02) && near(ar.z, 20.25, 0.02) && ar.flags === 2);
 
+  // ---- room codes and the signaling socket (a fake server: never the real one) ----
+  const { FakePeerServer } = require('./fakepeer');
+  const rooms = Array.from({ length: 500 }, () => Net.randomCode(Net.ROOM_LEN));
+  check('room codes: 6 characters from the unambiguous alphabet, hardly ever repeating', rooms.every(c => c.length === 6 && [...c].every(ch => Net.ROOM_ABC.includes(ch))) && !/[01OIL]/.test(Net.ROOM_ABC) && new Set(rooms).size > 495);
+  check('typed codes are case-insensitive, spaces and dashes ignored', Net.cleanRoom(' abc-d2 3 ') === 'ABCD23' && ['', 'ABC', 'ABCDE1', 'ABCDEFG', '<img>x', null].every(c => Net.cleanRoom(c) === null));
+  check('server messages: junk, oversized and unknown types are dropped; non-string fields are emptied', [null, 5, 'x', '[]', '{"type":"NOPE"}', '{"type":5}', new ArrayBuffer(4), JSON.stringify({ type: 'OFFER', pad: 'x'.repeat(9000) })].every(d => Net.signalMsg(d) === null)
+    && JSON.stringify(Net.signalMsg('{"type":"OFFER","src":{"a":1},"payload":{"sdp":{"sdp":7}}}')) === '{"type":"OFFER","src":"","sdp":"","full":false}');
+  const offer = Net.signalPayload('offer', Net.cleanSdp(SDP, 'offer')), back = Net.signalMsg(JSON.stringify({ type: 'OFFER', src: 's', payload: offer }));
+  check('the SDP travels in a PeerJS-shaped payload and is rewritten from checked fields only', offer.type === 'data' && !!offer.connectionId && !!offer.label && !!offer.serialization && /a=ice-ufrag:AbCd/.test(Net.cleanSdp(back.sdp, 'offer'))
+    && !/a=evil/.test(Net.cleanSdp(back.sdp + 'a=evil:1\r\n', 'offer')) && Net.cleanSdp('<img>', 'offer') === '' && Net.cleanSdp(SDP.replace('AbCd', 'a b<'), 'offer') === '');
+  const server = new FakePeerServer(), sockets = [];
+  globalThis.WebSocket = class {
+    constructor(url) { this.readyState = 1; sockets.push(this); this.c = server.connect(url, data => this.onmessage && this.onmessage({ data }), () => { this.readyState = 3; if (this.onclose) this.onclose(); }); }
+    send(d) { this.c.message(d); }
+    close() { this.readyState = 3; this.c.closed(); }
+  };
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  Net.signal.beatMs = 20;
+  const s1 = new Net.Signal('honeyhan-AAAAAA');
+  check('the socket registers (OPEN) under the PeerJS URL', await s1.ready === true && /^wss:\/\/0\.peerjs\.com\/peerjs\?key=peerjs&id=honeyhan-AAAAAA&token=\w+&version=1\.5\.4$/.test(server.log[0].url), server.log[0].url);
+  await sleep(90);
+  check('and sends heartbeats', server.log[0].beats >= 2, String(server.log[0].beats));
+  check('a taken id is reported', await new Net.Signal('honeyhan-AAAAAA').ready === false);
+  s1.close();
+  const beats = server.log[0].beats; await sleep(60);
+  check('close stops the heartbeat and the socket', server.log[0].beats === beats && sockets[0].readyState === 3 && server.clients.size === 0);
+  const s2 = new Net.Signal('honeyhan-BBBBBB'), s2r = s2.ready.then(() => '', e => e.message); s2.close();
+  check('cancel before OPEN rejects and leaves nothing behind', await s2r === 'Cancelled.' && sockets[sockets.length - 1].readyState === 3);
+  server.down = true;
+  check('server down: a clear error', await new Net.Signal('honeyhan-CCCCCC').ready.then(() => false, e => /connection server/.test(e.message)));
+
   console.log(fails ? `${fails} failed` : 'all passed');
   process.exit(fails ? 1 : 0);
 })();
