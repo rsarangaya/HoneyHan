@@ -1,29 +1,54 @@
-// Guard enemy: vision cone, hearing, awareness meter and the unaware / suspicious /
-// alerted / searching state machine (stage 3 of the build order).
-const FOV_HALF = 50;                    // degrees either side of straight ahead (was 55)
+﻿// ============================================================================
+//  GUARDS
+// ----------------------------------------------------------------------------
+//  The old guard saw you, ran at you in a straight line, and swung. Every
+//  other guard on the floor did the same thing at the same time, so a fight
+//  was a scrum in a doorway.
+//
+//  This one belongs to a squad. It reads how lit you are off the baked light
+//  map, it calls out what it saw and where, only two of them press the attack
+//  while the rest take flanking stations and circle, it searches the places
+//  you could actually be hiding instead of standing on your last footprint,
+//  it notices bodies, and it remembers.
+//
+//  Its body is one batched mesh with seven bones, drawn by the same shader as
+//  the walls.
+// ============================================================================
+
+const FOV_HALF = 52;
 const COS_HALF_FOV = Math.cos(FOV_HALF * Math.PI / 180);
-const VIS_RANGE = 10;                   // metres (was 12)
-const BOSS_SCALE = 1.6;                 // model size; combat.js divides the aim height by it
-const SHOUT_R = 11;                    // a guard that spots you yells; guards in range come to its spot
-const CLASH_R = 5;                      // each swing of an alerted guard carries this far
-const HEAR_THROUGH_WALLS = 0.5;      // noise radius multiplier when there is no line of sight
-const SPEED = { patrol: 1.6, investigate: 2.4, search: 3.0 };      // the alerted chase speed is TUNE.chaseSpeed
-const STRIKE_T = 0.07;               // the fast swing after the wind-up; the hit lands at its end
+const VIS_RANGE = 11;
+const SHOUT_R = TUNE.callRadius;
+const CLASH_R = 5;
+const HEAR_THROUGH_WALLS = 0.5;
+const SPEED = { patrol: 1.55, investigate: 2.5, search: 2.9, circle: 3.4 };
+const STRIKE_T = 0.07;
+const PERIPHERAL = 2.6;          // you cannot sneak up on someone's elbow
 const easeInOut = t => t * t * (3 - 2 * t);
-// Per zone: [raise pose, strike-end pose], each [upper x, upper y, right arm x, left arm x, dip].
-// Head = overhead chop, body = horizontal swing from the side, legs = low sweep from a crouch.
+
+// raise pose, then strike pose: [upper x, upper y, right arm x, left arm x, dip]
 const ATTACK_POSES = {
   head: [[0.35, 0, 2.8, 1.2, 0],   [-0.55, 0, 0.25, 0.4, 0.08]],
   body: [[0, -1.0, 1.45, 0.3, 0],  [0, 0.9, 1.45, 0.3, 0]],
   legs: [[-0.5, 0, -0.7, 0, 0.2],  [-0.85, 0, 1.4, 0, 0.3]],
 };
-const ATTACK_RANGE = 1.4;            // hp, damage, windup and cooldown live in TUNE (combat.js)
-const pickZone = () => { const r = Math.random(); return r < 0.3 ? 'head' : r < 0.8 ? 'body' : 'legs'; };
+// Which part of you a blow is aimed at. The weights are the creature's own
+// (core/enemytypes.js `zones`), because what a thing can reach is part of what
+// it is: a rat goes almost entirely for the legs, an animated book for the
+// body, and a golem can comfortably reach a head.
+//
+// `rng` is optional so the boss brain can call this with the floor's shared
+// gameplay RNG and keep a seeded run repeatable.
+const pickZone = (w, rng) => {
+  const r = (rng || gameRng)() * (w[0] + w[1] + w[2]);
+  return r < w[0] ? 'head' : r < w[0] + w[1] ? 'body' : 'legs';
+};
 
-const wallAt = (floor, tx, ty) => tx < 0 || ty < 0 || tx >= floor.w || ty >= floor.h || floor.tiles[ty * floor.w + tx] === T_WALL || floor.tiles[ty * floor.w + tx] === T_DOOR;
+const wallAt = (floor, tx, ty) => tx < 0 || ty < 0 || tx >= floor.w || ty >= floor.h
+  || floor.tiles[ty * floor.w + tx] === T_WALL || floor.tiles[ty * floor.w + tx] === T_DOOR;
 
 function hasLOS(floor, x0, z0, x1, z1) {
-  const d = Math.hypot(x1 - x0, z1 - z0), n = Math.ceil(d / 0.3);
+  const d = Math.hypot(x1 - x0, z1 - z0), n = Math.ceil(d / 0.4);
   for (let i = 1; i < n; i++) {
     const t = i / n;
     if (wallAt(floor, Math.floor((x0 + (x1 - x0) * t) / TILE), Math.floor((z0 + (z1 - z0) * t) / TILE))) return false;
@@ -31,12 +56,19 @@ function hasLOS(floor, x0, z0, x1, z1) {
   return true;
 }
 
-// 4-way BFS over open tiles (the stairwell tile is off limits). Returns tiles after the start tile.
+// The four orthogonal steps. Diagonals are deliberately absent: a diagonal
+// step between two walls would let a guard slip through a corner it could not
+// physically fit through, and the string-pulling below recovers the diagonal
+// movement anyway wherever there is really room for it.
+const DIR4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+// BFS over tiles, then string-pulled: consecutive waypoints that can see each
+// other collapse, so guards cut corners smoothly instead of walking the grid.
 function findPath(floor, sx, sy, tx, ty) {
   const { w, h } = floor, st = floor.stairs;
   const blocked = (x, y) => wallAt(floor, x, y) || (x === st.x && y === st.y) || floor.blocked[y * w + x] === 1;
-  if (blocked(tx, ty)) {   // target is inside furniture or the stairwell: aim for an open tile beside it instead
-    const side = [[1, 0], [-1, 0], [0, 1], [0, -1]].find(([dx, dy]) => !blocked(tx + dx, ty + dy));
+  if (blocked(tx, ty)) {
+    const side = DIR4.find(([dx, dy]) => !blocked(tx + dx, ty + dy));
     if (!side) return [];
     tx += side[0]; ty += side[1];
   }
@@ -45,342 +77,801 @@ function findPath(floor, sx, sy, tx, ty) {
   for (let qi = 0; qi < q.length; qi++) {
     const i = q[qi], x = i % w, y = (i / w) | 0;
     if (x === tx && y === ty) break;
-    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (const [dx, dy] of DIR4) {
       const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
       if (blocked(nx, ny) || prev[ny * w + nx] >= 0) continue;
       prev[ny * w + nx] = i; q.push(ny * w + nx);
     }
   }
   if (prev[ty * w + tx] < 0) return [];
-  const path = [];
-  for (let i = ty * w + tx; i !== sy * w + sx; i = prev[i]) path.push({ x: i % w, y: (i / w) | 0 });
-  return path.reverse();
+  const raw = [];
+  for (let i = ty * w + tx; i !== sy * w + sx; i = prev[i]) raw.push({ x: i % w, y: (i / w) | 0 });
+  raw.reverse();
+  // Standing on the goal tile already: no waypoints at all. Falling through
+  // here would push raw[-1], i.e. undefined, and every later step would read
+  // .x off it.
+  if (!raw.length) return [];
+
+  // string pull
+  const out = [];
+  let cur = { x: sx, y: sy };
+  for (let i = 0; i < raw.length; i++) {
+    const look = raw[Math.min(raw.length - 1, i + 1)];
+    const clear = hasLOS(floor, (cur.x + 0.5) * TILE, (cur.y + 0.5) * TILE, (look.x + 0.5) * TILE, (look.y + 0.5) * TILE);
+    if (!clear) { out.push(raw[i]); cur = raw[i]; }
+  }
+  out.push(raw[raw.length - 1]);
+  return out;
 }
 
-const turnToward = (a, b, max) => {
-  let d = Math.atan2(Math.sin(b - a), Math.cos(b - a));
-  return a + Math.max(-max, Math.min(max, d));
-};
-
-function iconTexture(text, color) {
-  const c = document.createElement('canvas'); c.width = c.height = 64;
-  const g = c.getContext('2d');
-  g.font = 'bold 56px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.lineWidth = 6; g.strokeStyle = '#000'; g.strokeText(text, 32, 34);
-  g.fillStyle = color; g.fillText(text, 32, 34);
-  return new THREE.CanvasTexture(c);
+// ---------------------------------------------------------------------------
+//  Squad: the shared brain. One per floor.
+// ---------------------------------------------------------------------------
+class Squad {
+  constructor() { this.reset(); }
+  reset() {
+    this.alarm = 0;              // 0 calm .. 1 the whole floor is looking for you
+    this.lastKnown = null;       // { x, z, t } the squad's agreed belief
+    this.slots = new Map();      // enemy -> flank angle
+    this.engaged = [];
+    this.corpses = [];
+    this.t = 0;
+  }
+  // A guard calls out. Everyone in earshot adopts the belief, even through a wall.
+  call(from, x, z, floor, enemies, hard) {
+    this.lastKnown = { x, z, t: this.t };
+    this.alarm = Math.min(1, this.alarm + (hard ? 0.5 : 0.22));
+    for (const e of enemies) {
+      if (e === from || e.dead || e.dormant) continue;
+      const d = Math.hypot(e.x - x, e.z - z);
+      const reach = SHOUT_R * (hasLOS(floor, e.x, e.z, from.x, from.z) ? 1 : 0.6);
+      if (d > reach) continue;
+      e.hear(x, z, hard ? 0.95 : 0.6);
+    }
+  }
+  // Which guards are allowed to press in. Everyone else circles.
+  assign(enemies, px, pz) {
+    // Only the ones that fight hand to hand take part in the ring. Archers
+    // and shamans keep their own distance and would otherwise soak up the two
+    // attack tokens standing at the back doing nothing, which stalls the
+    // whole engagement.
+    const live = enemies.filter(e => !e.dead && e.state === 'alert' && !e.T.ranged);
+    live.sort((a, b) => ((a.x - px) ** 2 + (a.z - pz) ** 2) - ((b.x - px) ** 2 + (b.z - pz) ** 2));
+    this.engaged = live.slice(0, TUNE.maxEngaged);
+    // flank slots spread evenly round the player, kept stable per guard
+    const ring = live.slice(TUNE.maxEngaged);
+    ring.forEach((e, i) => {
+      if (!this.slots.has(e)) this.slots.set(e, Math.atan2(e.z - pz, e.x - px));
+      const want = Math.atan2(e.z - pz, e.x - px);
+      const spread = (i - (ring.length - 1) / 2) * (Math.PI * 2 / Math.max(4, ring.length + 2));
+      this.slots.set(e, lerp(this.slots.get(e), want + spread * 0.6, 0.04));
+    });
+  }
+  update(dt, anyAlert) {
+    this.t += dt;
+    this.alarm = Math.max(0, this.alarm - (anyAlert ? 0 : dt * 0.035));
+    if (this.lastKnown && this.t - this.lastKnown.t > TUNE.memory) this.lastKnown = null;
+  }
 }
-let ICONS = null;
 
-const collider = { radius: 0.4, props: [] };   // borrows Player.blocked for wall collision
-
+// ---------------------------------------------------------------------------
+//  Enemy
+// ---------------------------------------------------------------------------
 class Enemy {
-  constructor(spec, floor) {
-    this.floor = floor;
-    this.boss = !!spec.boss;            // big, hits harder, no stagger, and asleep until the player gets within TUNE.bossWake
+  constructor(spec, floor, stage, theme, squad) {
+    this.floor = floor; this.squad = squad;
+    this.boss = !!spec.boss;
     this.dormant = this.boss;
+    this.sentry = !!spec.sentry;
+    this.home = spec.home;
     this.x = (spec.x + 0.5) * TILE; this.z = (spec.y + 0.5) * TILE;
+    this.post = { x: this.x, z: this.z, yaw: spec.facing || 0 };
     this.route = spec.route.map(p => ({ x: (p.x + 0.5) * TILE, z: (p.y + 0.5) * TILE }));
-    this.ri = 1;
-    this.yaw = (spec.seed % 628) / 100;
-    this.state = 'unaware'; this.aware = 0;
-    this.last = null; this.path = []; this.pk = ''; this.rp = 0;
-    this.wait = 0; this.lookT = 0; this.lostT = 0; this.atkCd = 0; this.walkT = 0; this.stuckT = 0;
-    this.seen = false;
+    this.ri = this.route.length > 1 ? 1 : 0;
     this.seed = spec.seed;
-    this.hp = this.maxHp = this.boss ? TUNE.bossHp : TUNE.enemyHp; this.stun = 0; this.hitT = 0;
+    this.rng = makeRng(spec.seed ^ 0x9e3779b9);
+    this.yaw = (spec.seed % 628) / 100;
+    this.headYaw = 0;
+
+    this.state = this.sentry ? 'post' : 'patrol';
+    this.aware = 0; this.confidence = 0;
+    this.belief = null;                 // where this guard thinks you are
+    this.path = []; this.pk = ''; this.rp = 0;
+    this.wait = 0; this.lookT = 0; this.lostT = 0; this.atkCd = 0; this.walkT = 0; this.stuckT = 0;
+    this.searchSpots = []; this.searchT = 0;
+    this.strafe = this.rng() < 0.5 ? 1 : -1; this.strafeT = 0;
+    this.seen = false; this.shouted = false; this.jumpy = 0;
+    // Ranged state. `shoot` is a one-frame handoff: the brain decides a shot
+    // has left, main.js turns that into a projectile and clears it. The brain
+    // never touches the renderer, and the renderer never second-guesses the
+    // brain about whether a shot happened.
+    this.casting = false; this.castWind = 0; this.castT = 0; this.shoot = null;
+
+    // Slow, bleed, burn, freeze and the rest. Every creature carries its own
+    // set of timers (core/status.js); a boss takes reduced burn because a
+    // damage-over-time tuned against a guard would otherwise trivialise a
+    // fight that is meant to last.
+    this.st = new Statuses();
+    if (this.boss) this.st.burnMul = STATUS.burn.bossMul;
+
+    // ---- bosses ----------------------------------------------------------
+    // A boss is an ordinary enemy with a move list bolted on. Its senses, its
+    // body and its place in the world are the same; only the decision of what
+    // to do next is taken by js/boss.js instead of the guard brain.
+    if (this.boss) {
+      this.def = bossDefOf(spec);
+      this.bs = bossState(this.def);
+      this.alt = 0;              // height off the floor, for leaps and flight
+      this.hitMul = 1;           // the current move's damage multiplier
+      this.mv = null;            // the move being executed, if any
+      this.other = null;         // a second target (an ally), if there is one
+    }
+
+    // ---- the kind of thing this is -------------------------------------
+    // Every enemy is one of the types in core/enemytypes.js, and a plain
+    // goblin guard is simply the type with no modifiers. The table is the one
+    // place the differences live: nothing below asks "is this a wolf", it asks
+    // the type for a multiplier, so a new creature is a new table row and not
+    // a new branch in the brain.
+    this.type = spec.type || 'goblin';
+    this.T = ENEMY_TYPES[this.type] || ENEMY_TYPES.goblin;
+    const T = this.T;
+    this.elite = !!T.elite;
+    this.noStagger = !!T.noStagger;
+    this.packId = spec.pack;            // rats and wolves move as one
+
+    // An ambusher is scenery until you come close: it does not patrol, does
+    // not look around, and nothing it does gives it away until it moves.
+    this.ambush = T.ambush || 0;
+    if (this.ambush) { this.dormant = true; this.state = 'post'; }
+
+    const hpBase = this.boss ? TUNE.bossHp : TUNE.enemyHp;
+    // Depth scaling: a floor-1 guard and a stage-4 guard are the same type
+    // with different numbers behind them.
+    const depth = (this.floor && this.floor.depth) || 1;
+    const depthMul = 1 + TUNE.floorHpScale * (depth - 1);
+    this.hp = this.maxHp = Math.round(hpBase * T.hpMul * depthMul);
+    this.dmgMul = T.dmgMul * (1 + TUNE.floorDmgScale * (depth - 1));
+    // `r` not `radius`: this is the name core/ranged.js and js/boss.js already
+    // use when they test a body against an arrow or a wall.
+    this.r = T.r;
+    this.stun = 0; this.hitT = 0;
     this.winding = false; this.windT = 0; this.zone = 'body';
-    this.dead = false; this.deadT = 0;
-    this.build();
+    this.dead = false; this.deadT = 0; this.looted = false;
+
+    this.build(stage, theme);
   }
 
-  build() {
-    if (!ICONS) ICONS = { q: iconTexture('?', '#ffd23a'), s: iconTexture('?', '#ff8a2a'), a: iconTexture('!', '#ff3a3a') };
-    // Every guard rolls its own look from its seed: skin and cloth colours, size, headgear
-    // (iron helmet, hood or bare with a tuft), a vest, shoulder pads, a sack, and a club or cleaver.
-    const rg = makeRng(this.seed || 1);
+  // ---- body -------------------------------------------------------------
+  // Seven bones, one buffer, one draw call. Bone 0 is the static trunk.
+  build(stage, theme) {
+    const st = styles();
+    const rg = this.rng;
     const pal = arr => arr[Math.floor(rg() * arr.length)];
-    const lam = c => new THREE.MeshLambertMaterial({ color: c });
-    const skin = lam(pal([0x5f8a3c, 0x6a9244, 0x557a3a, 0x7b8f40]));
-    const dark = lam(new THREE.Color(skin.color).multiplyScalar(0.65).getHex());     // hands, ear tips, warts, brow
-    const cloth = lam(pal([0x6a3f2a, 0x5a3a46, 0x3a4a5a, 0x5a5230]));
-    const leather = lam(0x3a2616), metal = lam(0x8a8e96), bone = lam(0xe6e0c8), black = lam(0x120c08);
-    this.mats = [skin, dark, cloth, leather, metal, bone, black];
-    // Random kit: each piece is a real item (same classes and tiers the player finds). What the
-    // guard wears is drawn on the model, soaks up damage in that zone, and is what it can drop.
+    // A type may fix its own colour (a brute's pale hide, a wolf's grey fur);
+    // otherwise the seed picks from the goblin range, so no two guards in a
+    // room are quite the same green.
+    const T = this.T;
+    const skinHex = T.skin || T.fur || pal([0x5f8a3c, 0x6a9244, 0x557a3a, 0x7b8f40, 0x4e7a38]);
+    const skin = rgb(skinHex), dark = rgb(skinHex, 0.62);
+    const clothHex = pal([0x6a3f2a, 0x5a3a46, 0x3a4a5a, 0x5a5230]);
+    const cloth = rgb(clothHex), leather = rgb(0x3a2616), metal = rgb(0x8a8e96);
+    const bone = rgb(0xe6e0c8), black = rgb(0x120c08);
+
     const tierOf = () => rollTier(typeof floorNum === 'number' ? floorNum : 1, rg);
-    const piece = (slot, chance) => rg() < chance ? { type: 'armor', slot, cls: weighted(rg, [50, 35, 15]), tier: tierOf() } : null;
-    const heavy = slot => ({ type: 'armor', slot, cls: 2, tier: 2 });          // the boss wears full plate (Rare)
-    const helmet = this.boss ? heavy('helmet') : piece('helmet', 0.4), vest = this.boss ? heavy('chest') : piece('chest', 0.4), boots = this.boss ? heavy('boots') : piece('boots', 0.35);
+    // A cook or a shaman wears no armour and drops none: the type says so,
+    // and the same flag drives both the model and the loot table, so what you
+    // see on the body is what you find on it.
+    const piece = (slot, chance) => (!T.noGear && rg() < chance)
+      ? { type: 'armor', slot, cls: weighted(rg, [50, 35, 15]), tier: tierOf() } : null;
+    const heavy = slot => ({ type: 'armor', slot, cls: 2, tier: 2 });
+    const helmet = this.boss ? heavy('helmet') : piece('helmet', 0.4);
+    const vest = this.boss ? heavy('chest') : piece('chest', 0.4);
+    const boots = this.boss ? heavy('boots') : piece('boots', 0.35);
     const hood = !helmet && rg() < 0.4;
-    const kind = this.boss ? 'mace' : rg.pick ? rg.pick(['dagger', 'sword', 'mace']) : 'mace';
+    const kind = this.boss ? 'mace' : (T.weapon || rg.pick(['dagger', 'sword', 'mace']));
     const weapon = { type: 'weapon', base: kind, tier: this.boss ? 3 : tierOf() };
-    this.spdRoll = this.boss ? 0.7 : WSTATS[kind].spd * (0.9 + rg() * 0.2);   // the guard's own attack speed stat: weapon spd x a small roll
+    this.weaponKind = kind;
+    this.spdRoll = this.boss ? 0.7 : WSTATS[kind].spd * (0.9 + rg() * 0.2);
     this.gear = [helmet, vest, boots, weapon].filter(Boolean);
     const cut = it => it ? Math.min(0.5, ARMOR_RED[it.cls] * TIERS[it.tier].mul) : 0;
     this.resist = { head: 1 - cut(helmet), body: 1 - cut(vest), legs: 1 - cut(boots) };
-    const metalFor = it => lam(it.tier >= 2 ? TIERS[it.tier].color : [0x6a4a2a, 0x8a8e96, 0x5a5e66][it.cls]);   // leather, iron, dark plate; rare+ gear is tinted by tier
-    const m = this.mesh = new THREE.Group();
-    m.rotation.order = 'YXZ';          // yaw first, so falling over tips backward
-    m.scale.setScalar(this.boss ? BOSS_SCALE : 0.92 + rg() * 0.2);
-    const box = (w, h, d, mat, x, y, z, parent) => { const p = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); p.position.set(x, y, z); parent.add(p); return p; };
-    this.legs = [-1, 1].map(s => {
-      const g = new THREE.Group(); g.position.set(s * 0.15, 0.7, 0);
-      box(0.2, 0.7, 0.22, skin, 0, -0.35, 0, g);
-      box(0.25, 0.2, 0.32, boots ? metalFor(boots) : leather, 0, -0.6, -0.04, g);                // boot
-      if (boots && boots.cls >= 1) box(0.23, 0.3, 0.25, metalFor(boots), 0, -0.4, 0, g);          // greave
-      if (boots && boots.cls === 2) box(0.27, 0.1, 0.27, metalFor(boots), 0, -0.12, 0, g);        // knee plate
-      box(0.26, 0.05, 0.3, black, 0, -0.69, -0.04, g);                                           // sole
-      m.add(g); return g;
-    });
-    // Torso, head and arms hang off a hip pivot so the whole upper body can lean and twist.
-    // Rotation signs (model faces -z): arm x > 0 swings forward, upper x > 0 leans back,
-    // upper y > 0 turns the right shoulder forward.
-    const up = this.upper = new THREE.Group(); up.position.y = 0.7; m.add(up);
-    const part = (w, h, d, mat, x, y, z) => box(w, h, d, mat, x, y, z, up);
-    part(0.55, 0.7, 0.32, cloth, 0, 0.35, 0);                                                    // torso
-    part(0.58, 0.08, 0.35, leather, 0, 0.1, 0);                                                  // belt
-    part(0.1, 0.08, 0.02, metal, 0, 0.1, -0.18);                                                 // buckle
-    part(0.46, 0.3, 0.05, cloth, 0, -0.04, -0.17);                                               // loincloth
+    const armCol = it => rgb(it.tier >= 2 ? TIERS[it.tier].hex : [0x6a4a2a, 0x8a8e96, 0x5a5e66][it.cls]);
+    const armSt = it => it.cls === 0 ? st.leather : st.steel;
+
+    // scale is the one normalised field that defaults to 0 rather than 1,
+    // because 0 means "no fixed size": the type has not asked for one, so the
+    // seed gives this individual its own build and no two guards in a room
+    // are the same height. Anything non-zero is the type's own fixed size.
+    this.scale = this.boss ? BOSS_SCALE : (T.scale || 0.92 + rg() * 0.2);
+    const b = new Batch(2048);
+
+    // ---- creatures that are not goblin-shaped --------------------------
+    // A quadruped or a floater is a different body on the same seven bones
+    // (js/model/creatures.js explains the mapping). They share the marker and
+    // the mesh plumbing below, and nothing else: no armour, no weapon, no
+    // upright pose. `rig` is what sync() and writeBones() switch on.
+    this.rig = T.model === 'quad' ? 'quad' : T.model === 'float' ? 'float' : 'biped';
+    if (this.rig !== 'biped') {
+      this.gear = [];
+      this.resist = { head: 1, body: 1, legs: 1 };
+      this.weaponKind = 'dagger';
+      this.spdRoll = WSTATS.dagger.spd;
+      this.quad = this.rig === 'quad';
+      const opt = {
+        height: T.height || (this.rig === 'quad' ? 0.9 : 1.1),
+        fur: T.fur || T.skin, hover: T.hover,
+        ears: this.type === 'rat' ? 'long' : 'folded',
+        fangs: this.type !== 'rat',
+        eye: T.orb || undefined,
+      };
+      this.body = this.rig === 'quad' ? buildQuad(b, st, opt) : buildFloat(b, st, opt);
+      this.markerY = (opt.height || 1) * 1.6 + 0.5;
+      return this.finishMesh(b, stage);
+    }
+    this.markerY = 0;
+
+    // Goblin build: heavy at the bottom, narrow at the shoulders, big head.
+    // The legs are darkest and the head lightest, so that at six metres in a
+    // dark room the thing you read first is a face, not a green rectangle.
+    const legSkin = rgb(skinHex, 0.68), armSkin = rgb(skinHex, 0.86);
+
+    // --- bone 4 / 5: legs, splayed and tapering up into the hip
+    for (const [bi, s] of [[4, -1], [5, 1]]) {
+      b.bone_(bi);
+      const ox = s * 0.15;
+      b.wedge(0.26, 0.7, 0.26, 0.72, st.skin, legSkin, ox, 0.35, 0);
+      b.wedge(0.3, 0.2, 0.36, 0.82, boots ? armSt(boots) : st.leather, boots ? armCol(boots) : leather, ox, 0.1, -0.04);
+      if (boots && boots.cls >= 1) b.wedge(0.27, 0.3, 0.28, 0.85, st.steel, armCol(boots), ox, 0.3, 0);
+      if (boots && boots.cls === 2) b.box(0.3, 0.1, 0.3, st.steel, armCol(boots), ox, 0.58, 0);
+      b.box(0.31, 0.05, 0.34, st.leather, black, ox, 0.015, -0.04);     // sole
+      b.box(0.07, 0.05, 0.09, st.bone, bone, ox - 0.07, 0.03, -0.2);    // toe claws
+      b.box(0.07, 0.05, 0.09, st.bone, bone, ox + 0.07, 0.03, -0.2);
+    }
+
+    // --- bone 1: torso + head, pivoting at the hips
+    b.bone_(1);
+    // barrel chest narrowing to the neck, leaning forward over the feet
+    b.wedge(0.6, 0.72, 0.38, 0.74, st.cloth, cloth, 0, 1.04, -0.03, 0, 0, 0.82);
+    b.box(0.6, 0.08, 0.37, st.leather, leather, 0, 0.78, -0.02);
+    b.box(0.1, 0.08, 0.02, st.iron, metal, 0, 0.78, -0.21);
+    b.box(0.46, 0.3, 0.05, st.cloth, cloth, 0, 0.64, -0.19);
+    // shoulder mass, so the arms are attached rather than pinned on
+    for (const s of [-1, 1]) b.wedge(0.22, 0.18, 0.3, 0.7, st.cloth, rgb(clothHex, 1.12), s * 0.31, 1.33, -0.03);
+    // hunched neck: the head sits forward of the spine, not on top of it
+    b.wedge(0.26, 0.16, 0.26, 1.25, st.skin, dark, 0, 1.44, -0.06);
     if (vest) {
-      const vm = metalFor(vest);
-      part(0.5, 0.38, 0.05, vm, 0, 0.45, -0.19); part(0.58, 0.05, 0.34, leather, 0, 0.62, 0);   // jerkin / chainmail / plate front
-      if (vest.cls >= 1) part(0.58, 0.5, 0.06, vm, 0, 0.4, 0.18);                                  // back piece
-      if (vest.cls === 2) for (const s of [-1, 1]) part(0.22, 0.12, 0.3, vm, s * 0.38, 0.72, 0);   // pauldrons
+      const vc = armCol(vest), vs = armSt(vest);
+      b.box(0.5, 0.38, 0.05, vs, vc, 0, 1.15, -0.19);
+      b.box(0.58, 0.05, 0.34, st.leather, leather, 0, 1.32, 0);
+      if (vest.cls >= 1) b.box(0.58, 0.5, 0.06, vs, vc, 0, 1.1, 0.18);
+      if (vest.cls === 2) for (const s of [-1, 1]) b.box(0.22, 0.12, 0.3, vs, vc, s * 0.38, 1.42, 0);
     }
-    if (rg() < 0.6) part(0.28, 0.12, 0.28, leather, -0.38, 0.74, 0);                             // shoulder pad
-    if (rg() < 0.5) { part(0.04, 0.12, 0.04, bone, 0.38, 0.86, -0.05); part(0.04, 0.1, 0.04, bone, 0.38, 0.84, 0.07); }   // bone spikes
-    if (rg() < 0.4) { part(0.36, 0.3, 0.2, leather, 0, 0.4, 0.28); part(0.08, 0.06, 0.08, bone, 0, 0.58, 0.28); }       // loot sack on the back
-    // head: heavy brow, pointed ears, tusks, a big nose and two angry eyes
-    part(0.36, 0.34, 0.34, skin, 0, 0.88, 0);
-    part(0.34, 0.06, 0.06, dark, 0, 0.99, -0.17);                                                // brow
-    part(0.09, 0.13, 0.14, skin, 0, 0.84, -0.23);                                                // nose
+    if (rg() < 0.6) b.box(0.28, 0.12, 0.28, st.leather, leather, -0.38, 1.44, 0);
+    if (rg() < 0.5) { b.box(0.04, 0.12, 0.04, st.bone, bone, 0.38, 1.56, -0.05); b.box(0.04, 0.1, 0.04, st.bone, bone, 0.38, 1.54, 0.07); }
+    if (rg() < 0.4) { b.box(0.36, 0.3, 0.2, st.leather, leather, 0, 1.1, 0.28); b.box(0.08, 0.06, 0.08, st.bone, bone, 0, 1.28, 0.28); }
+
+    // head: wide at the jaw, narrowing to a low brow, pushed forward on the neck
+    const hz = -0.09;
+    b.wedge(0.42, 0.26, 0.38, 0.86, st.skin, skin, 0, 1.6, hz);
+    b.wedge(0.36, 0.1, 0.34, 0.9, st.skin, rgb(skinHex, 1.1), 0, 1.76, hz);   // crown catches light
+    b.box(0.38, 0.07, 0.08, st.skin, dark, 0, 1.69, hz - 0.17);               // heavy brow
+    b.wedge(0.14, 0.15, 0.17, 0.6, st.skin, skin, 0, 1.55, hz - 0.21);        // snout
     for (const s of [-1, 1]) {
-      const ear = part(0.2, 0.07, 0.04, skin, s * 0.27, 0.95, 0); ear.rotation.z = s * 0.45;      // ears
-      part(0.06, 0.05, 0.04, dark, s * 0.36, 1.0, 0);
-      part(0.075, 0.05, 0.02, new THREE.MeshBasicMaterial({ color: 0xffe060 }), s * 0.085, 0.935, -0.175);   // eyes
-      part(0.03, 0.04, 0.02, new THREE.MeshBasicMaterial({ color: 0x000000 }), s * 0.085, 0.935, -0.186);    // pupils
-      part(0.035, 0.08, 0.035, bone, s * 0.075, 0.77, -0.18);                                    // tusks
+      // ears: long, tapered, swept back
+      b.wedge(0.24, 0.08, 0.05, 0.25, st.skin, skin, s * 0.3, 1.66, hz + 0.03, 0, s * 0.5);
+      b.box(0.07, 0.05, 0.04, st.skin, dark, s * 0.4, 1.71, hz + 0.03);
+      b.box(0.08, 0.055, 0.02, st.eye, rgb(0xffe060), s * 0.09, 1.615, hz - 0.185);
+      b.box(0.036, 0.046, 0.02, st.flat, rgb(0x000000), s * 0.09, 1.615, hz - 0.197);
+      // tusks jut up out of the lower jaw
+      b.wedge(0.05, 0.11, 0.05, 0.35, st.bone, bone, s * 0.085, 1.46, hz - 0.17);
     }
-    part(0.2, 0.03, 0.02, black, 0, 0.78, -0.175);                                               // mouth
-    for (let i = 0; i < 2; i++) part(0.03, 0.03, 0.03, dark, (rg() - 0.5) * 0.25, 0.8 + rg() * 0.15, -0.175);   // warts
+    b.box(0.22, 0.03, 0.02, st.flat, black, 0, 1.455, hz - 0.185);            // mouth line
+    for (let i = 0; i < 2; i++) b.box(0.03, 0.03, 0.03, st.skin, dark, (rg() - 0.5) * 0.25, 1.48 + rg() * 0.14, hz - 0.185);
     if (helmet) {
-      const hm = metalFor(helmet);
-      if (helmet.cls === 0) { part(0.4, 0.12, 0.4, hm, 0, 1.07, 0); part(0.41, 0.05, 0.41, hm, 0, 1.0, 0); }   // leather cap
+      const hc = armCol(helmet), hs = armSt(helmet);
+      if (helmet.cls === 0) { b.wedge(0.44, 0.13, 0.42, 0.82, hs, hc, 0, 1.79, hz); b.box(0.45, 0.05, 0.43, hs, hc, 0, 1.71, hz); }
       else {
-        part(0.4, 0.13, 0.4, hm, 0, 1.08, 0); part(0.41, 0.06, 0.41, hm, 0, 1.0, 0);
-        part(0.04, 0.16, 0.03, hm, 0, 0.92, -0.2); part(0.05, 0.08, 0.05, leather, 0, 1.17, 0);              // dome, rim, nasal guard, crest
-        if (helmet.cls === 2) { part(0.42, 0.3, 0.42, hm, 0, 0.95, 0); part(0.2, 0.04, 0.03, black, 0, 0.93, -0.22); part(0.06, 0.2, 0.06, bone, 0, 1.25, 0); }   // great helm: full face, visor slit, plume
+        b.wedge(0.44, 0.14, 0.42, 0.78, hs, hc, 0, 1.8, hz); b.box(0.45, 0.06, 0.43, hs, hc, 0, 1.71, hz);
+        b.box(0.04, 0.16, 0.03, hs, hc, 0, 1.63, hz - 0.21); b.box(0.05, 0.08, 0.05, st.leather, leather, 0, 1.9, hz);
+        if (helmet.cls === 2) {
+          b.wedge(0.46, 0.3, 0.44, 0.92, hs, hc, 0, 1.66, hz);
+          b.box(0.22, 0.04, 0.03, st.flat, black, 0, 1.64, hz - 0.23);
+          b.wedge(0.07, 0.22, 0.07, 0.3, st.bone, bone, 0, 1.98, hz);
+        }
       }
     } else if (hood) {
-      part(0.41, 0.16, 0.41, cloth, 0, 1.06, 0); part(0.4, 0.34, 0.07, cloth, 0, 0.9, 0.2);
-    } else part(0.1, 0.13, 0.26, black, 0, 1.1, 0);                                               // tuft
-    this.arms = [-1, 1].map(s => {
-      const g = new THREE.Group(); g.position.set(s * 0.38, 0.68, 0);
-      box(0.16, 0.6, 0.18, skin, 0, -0.3, 0, g);
-      box(0.17, 0.14, 0.17, dark, 0, -0.64, 0, g);                                                // hand
-      box(0.19, 0.1, 0.2, leather, 0, -0.5, 0, g);                                                // wristband
-      up.add(g); return g;
-    });
-    if (rg() < 0.3) { const sh = box(0.06, 0.46, 0.46, leather, -0.14, -0.4, -0.14, this.arms[0]); box(0.07, 0.1, 0.1, metal, -0.17, -0.4, -0.14, this.arms[0]); sh.rotation.x = 0; }   // small shield
-    // weapon in the right hand: a knobbed club or a chipped cleaver
-    const wpn = new THREE.Group(); wpn.position.set(0, -0.62, -0.04);
-    const blade = lam(weapon.tier >= 2 ? TIERS[weapon.tier].color : 0x8a8e96);
-    if (kind === 'mace') {
-      box(0.07, 0.6, 0.07, lam(0x4a3018), 0, -0.22, 0, wpn);
-      box(0.17, 0.2, 0.17, blade, 0, -0.52, 0, wpn);
-      for (let i = 0; i < 3; i++) box(0.04, 0.04, 0.04, metal, (i - 1) * 0.07, -0.5, -0.09, wpn);   // spikes
-    } else if (kind === 'sword') {
-      box(0.06, 0.3, 0.06, leather, 0, -0.1, 0, wpn);
-      box(0.22, 0.05, 0.08, metal, 0, -0.27, 0, wpn);                                             // crossguard
-      box(0.05, 0.62, 0.12, blade, 0, -0.6, -0.04, wpn);
-    } else {
-      box(0.05, 0.22, 0.05, leather, 0, -0.08, 0, wpn);
-      box(0.14, 0.04, 0.06, metal, 0, -0.2, 0, wpn);
-      box(0.04, 0.3, 0.1, blade, 0, -0.38, -0.04, wpn);                                           // short dagger blade
-    }
-    this.arms[1].add(wpn);
-    this.pose = [0, 0, 0, 0, 0];       // eased pose: [upper x, upper y, right arm x, left arm x, dip]
-    this.icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: ICONS.q, transparent: true, depthTest: false }));
-    this.icon.position.y = 2.25; this.icon.scale.set(0.7, 0.7, 1); this.icon.renderOrder = 10; this.icon.visible = false;
-    m.add(this.icon);
+      b.wedge(0.45, 0.18, 0.44, 0.8, st.cloth, cloth, 0, 1.78, hz);
+      b.box(0.42, 0.34, 0.07, st.cloth, cloth, 0, 1.6, hz + 0.22);
+    } else b.wedge(0.11, 0.15, 0.28, 0.5, st.cloth, black, 0, 1.82, hz);
 
-    // flat fan showing the vision cone, only visible in dev mode
-    const segs = 18, verts = [0, 0.04, 0];
-    for (let i = 0; i <= segs; i++) {
-      const a = (-FOV_HALF + 2 * FOV_HALF * i / segs) * Math.PI / 180;
-      verts.push(Math.sin(a) * VIS_RANGE, 0.04, -Math.cos(a) * VIS_RANGE);
+    // --- bones 2 / 3: arms, pivot at the shoulder. Long and thin, tapering to
+    // an oversized hand: the classic goblin read even in silhouette.
+    for (const [bi, s] of [[3, -1], [2, 1]]) {
+      b.bone_(bi);
+      const ox = s * 0.37;
+      b.wedge(0.19, 0.6, 0.21, 0.72, st.skin, armSkin, ox, 1.08, -0.02, 0, 0, 0.75);
+      b.box(0.2, 0.16, 0.2, st.skin, dark, ox, 0.73, -0.02);                 // fist
+      b.wedge(0.22, 0.11, 0.23, 0.85, st.leather, leather, ox, 0.88, -0.02); // bracer
+      if (bi === 3 && rg() < 0.3) { b.wedge(0.06, 0.46, 0.46, 0.8, st.leather, leather, ox - 0.14, 0.98, -0.16); b.box(0.07, 0.1, 0.1, st.iron, metal, ox - 0.17, 0.98, -0.16); }
     }
-    const idx = []; for (let i = 1; i <= segs; i++) idx.push(0, i, i + 1);
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3)); geo.setIndex(idx);
-    this.cone = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xffd23a, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }));
-    this.cone.visible = false;
-    m.add(this.cone);
+
+    // --- bone 6: the weapon, follows the right hand
+    b.bone_(6);
+    const blade = rgb(weapon.tier >= 2 ? TIERS[weapon.tier].hex : 0x8a8e96);
+    const bst = weapon.tier >= 2 ? st.gold : st.steel;
+    const hx = 0.38;
+    if (kind === 'mace') {
+      b.box(0.07, 0.6, 0.07, st.leather, rgb(0x4a3018), hx, 0.46, -0.04);
+      b.box(0.17, 0.2, 0.17, bst, blade, hx, 0.16, -0.04);
+      for (let i = 0; i < 3; i++) b.box(0.05, 0.05, 0.05, st.steel, metal, hx + (i - 1) * 0.07, 0.18, -0.13);
+    } else if (kind === 'sword') {
+      b.box(0.06, 0.3, 0.06, st.leather, leather, hx, 0.58, -0.04);
+      b.box(0.22, 0.05, 0.08, st.iron, metal, hx, 0.41, -0.04);
+      b.box(0.05, 0.62, 0.12, bst, blade, hx, 0.08, -0.08);
+    } else {
+      b.box(0.05, 0.22, 0.05, st.leather, leather, hx, 0.6, -0.04);
+      b.box(0.14, 0.04, 0.06, st.iron, metal, hx, 0.48, -0.04);
+      b.box(0.04, 0.3, 0.1, bst, blade, hx, 0.3, -0.08);
+    }
+
+    // --- bone 7: the awareness marker, a small lozenge above the head that
+    // the CPU turns to face the camera. No sprite material, no extra program.
+    b.bone_(7);
+    b.box(0.16, 0.42, 0.04, surf('flat', 1.0), rgb(0xffd23a), 0, 2.3, 0);
+    b.box(0.16, 0.12, 0.04, surf('flat', 1.0), rgb(0xffd23a), 0, 2.02, 0);
+    b.bone_(0);
+
+    return this.finishMesh(b, stage);
   }
 
-  // Walk toward a world point along a BFS path. Returns the straight-line distance left.
-  goTo(tx, tz, speed, dt) {
+  // The marker, the material and the mesh: the parts every creature needs
+  // whatever shape it is. Split out so a quadruped or a floater can return
+  // early from build() without repeating any of it.
+  finishMesh(b, stage) {
+    if (this.markerY) {
+      const y = this.markerY;
+      b.bone_(7);
+      b.box(0.16, 0.42, 0.04, surf('flat', 1.0), rgb(0xffd23a), 0, y, 0);
+      b.box(0.16, 0.12, 0.04, surf('flat', 1.0), rgb(0xffd23a), 0, y - 0.28, 0);
+      b.bone_(0);
+    }
+    this.mat = stage.makeMaterial();
+    this.bones = this.mat.uniforms.uBones.value;
+    this.tints = this.mat.uniforms.uBoneTint.value;
+    this.mesh = new THREE.Mesh(b.finish(), this.mat);
+    this.mesh.frustumCulled = true;
+    this.mesh.rotation.order = 'YXZ';
+    this.mesh.scale.setScalar(this.scale);
+    this.pose = [0, 0, 0, 0, 0];
+    this.markerAlpha = 0;
+  }
+
+  // ---- senses ----------------------------------------------------------
+  // Sight range is scaled by how lit the player is, which the baked light map
+  // knows exactly. Standing in a torch pool is genuinely dangerous now.
+  perceive(dt, player, lightMap) {
+    const f = this.floor;
+    const dx = player.x - this.x, dz = player.z - this.z;
+    const dist = Math.hypot(dx, dz) || 0.001;
+    const los = hasLOS(f, this.x, this.z, player.x, player.z);
+
+    player.lit = lightMap ? lightMap.sample(player.x, player.z) : 0.5;
+    let range = VIS_RANGE * player.exposure * player.stealthMul * this.T.vis;
+    if (player.crouching) range *= 0.78;
+    if (player.sprinting) range *= 1.2;
+    range *= 1 + this.squad.alarm * 0.3;
+
+    // Smell ignores both the cone and the dark. A wolf that cannot see you at
+    // all still knows roughly where you are, which is what makes the handler
+    // and wolf pair genuinely different to walk past than two guards.
+    if (this.T.smell && dist < this.T.smell && los) {
+      this.aware = Math.min(1, this.aware + 0.5 * dt);
+      if (this.aware > 0.35) this.belief = { x: player.x, z: player.z };
+    }
+
+    // An ambusher does nothing at all until you are close enough, and then it
+    // is simply awake: no gradual suspicion, no shout, no warning.
+    if (this.dormant && this.ambush) {
+      if (dist < this.ambush) { this.dormant = false; this.aware = 1; this.confidence = 1; this.belief = { x: player.x, z: player.z }; this.set('alert'); }
+      return { dist, dx, dz, los };
+    }
+
+    const cosA = (dx * -Math.sin(this.yaw) + dz * -Math.cos(this.yaw)) / dist;
+    const inCone = cosA > COS_HALF_FOV;
+    const close = dist < PERIPHERAL;
+    this.seen = los && dist < range && (inCone || close);
+
+    if (this.seen) {
+      // centre of vision and short range read you much faster
+      const focus = clamp((cosA - COS_HALF_FOV) / (1 - COS_HALF_FOV), 0, 1);
+      const near = 1 - clamp(dist / range, 0, 1);
+      let gain = 0.45 + 1.7 * near * (0.45 + 0.55 * focus);
+      if (close) gain = Math.max(gain, 2.2);
+      gain *= player.stealthMul < 1 ? 0.55 : 1;
+      gain *= 1 + this.jumpy * 0.6;
+      this.aware = Math.min(1, this.aware + gain * dt);
+      this.belief = { x: player.x, z: player.z };
+      this.confidence = 1; this.lostT = 0;
+    } else {
+      this.confidence = Math.max(0, this.confidence - dt * 0.4);
+      const decay = this.state === 'patrol' || this.state === 'post' ? 0.28 : 0.07;
+      this.aware = Math.max(0, this.aware - decay * dt);
+    }
+    return { dist, dx, dz, los };
+  }
+
+  hear(x, z, strength) {
+    if (this.dead || this.dormant) return;
+    this.belief = { x, z };
+    // Sharp ears make a faint sound a real one; dull ears let you get away
+    // with a clumsy step. Capped at 1 so a keen-eared type cannot be startled
+    // past certainty by a noise it only half heard.
+    this.aware = Math.max(this.aware, Math.min(1, strength * this.T.hear));
+    this.jumpy = Math.max(this.jumpy, 0.6);
+    if (this.state === 'patrol' || this.state === 'post') this.set('suspect');
+    else if (this.state === 'search') { this.searchSpots = []; this.set('investigate'); }
+  }
+
+  set(state) {
+    if (this.state === state) return;
+    this.state = state; this.wait = 0; this.lookT = 0; this.rp = 0;
+    if (state === 'alert') { this.aware = 1; this.confidence = 1; this.atkCd = 0.45; }
+    if (state === 'search') { this.searchT = TUNE.searchTime; this.buildSearchPlan(); }
+  }
+
+  // Where could someone standing there have gone? Corners of the room, the
+  // far side of furniture, the mouth of each exit. Visited nearest first.
+  buildSearchPlan() {
+    const f = this.floor, b = this.belief;
+    if (!b) { this.searchSpots = []; return; }
+    const bx = Math.floor(b.x / TILE), by = Math.floor(b.z / TILE);
+    const spots = [];
+    for (let r = 2; r <= 6; r += 2) {
+      for (let a = 0; a < 8; a++) {
+        const ang = a * Math.PI / 4 + (this.seed % 10) * 0.1;
+        const tx = Math.round(bx + Math.cos(ang) * r), ty = Math.round(by + Math.sin(ang) * r);
+        if (wallAt(f, tx, ty)) continue;
+        if (f.blocked[ty * f.w + tx]) continue;
+        // prefer spots that are hidden from the believed position: that is
+        // where a sensible person would have run to
+        const hidden = !hasLOS(f, b.x, b.z, (tx + 0.5) * TILE, (ty + 0.5) * TILE);
+        spots.push({ x: (tx + 0.5) * TILE, z: (ty + 0.5) * TILE, score: (hidden ? 0 : 6) + r });
+      }
+    }
+    spots.sort((p, q) => p.score - q.score);
+    this.searchSpots = spots.slice(0, 5);
+  }
+
+  // ---- movement ---------------------------------------------------------
+  // `enemies` is optional: the boss brain calls this with four arguments,
+  // and a boss has nobody to shoulder past anyway.
+  goTo(tx, tz, speed, dt, enemies = NO_ONE) {
     const T = TILE, key = Math.floor(tx / T) + ',' + Math.floor(tz / T);
     if (key !== this.pk || this.rp <= 0) {
       this.path = findPath(this.floor, Math.floor(this.x / T), Math.floor(this.z / T), Math.floor(tx / T), Math.floor(tz / T));
-      this.pk = key; this.rp = 0.5;
+      this.pk = key; this.rp = 0.45;
     }
     this.rp -= dt;
     let gx = tx, gz = tz;
-    if (this.path.length) {
-      gx = (this.path[0].x + 0.5) * T; gz = (this.path[0].y + 0.5) * T;
-      if (Math.hypot(gx - this.x, gz - this.z) < 0.4) { this.path.shift(); return Math.hypot(tx - this.x, tz - this.z); }
+    const wp = this.path[0];
+    if (wp) {
+      gx = (wp.x + 0.5) * T; gz = (wp.y + 0.5) * T;
+      if (Math.hypot(gx - this.x, gz - this.z) < 0.55) { this.path.shift(); return Math.hypot(tx - this.x, tz - this.z); }
     }
-    let dx = gx - this.x, dz = gz - this.z, d = Math.hypot(dx, dz) || 1;
-    // Stuck on a corner or prop: after a moment, re-path from here; if that fails too, steer to the
-    // centre of the current tile (always open floor) and finally snap there.
+    let dx = gx - this.x, dz = gz - this.z;
+
+    // separation: guards shoulder past each other instead of merging
+    for (const o of enemies) {
+      if (o === this || o.dead) continue;
+      const ox = this.x - o.x, oz = this.z - o.z, d2 = ox * ox + oz * oz;
+      if (d2 > 1.4 * 1.4 || d2 < 1e-6) continue;
+      const d = Math.sqrt(d2), push = (1.4 - d) * TUNE.separation;
+      dx += ox / d * push; dz += oz / d * push;
+    }
+
+    let d = Math.hypot(dx, dz) || 1;
     if (this.stuckT > 0.3) {
       this.rp = 0;
       const cx = (Math.floor(this.x / T) + 0.5) * T, cz = (Math.floor(this.z / T) + 0.5) * T;
       if (this.stuckT > 1.2) { this.x = cx; this.z = cz; this.stuckT = 0; }
       else { dx = cx - this.x; dz = cz - this.z; d = Math.hypot(dx, dz) || 1; }
     }
-    const step = Math.min(speed * dt, d);
+    // Every kind of movement goes through here, so this is the one place that
+    // needs to know about slow, cripple and freeze.
+    const step = Math.min(speed * this.st.moveMul() * dt, d);
     const nx = this.x + dx / d * step, nz = this.z + dz / d * step, ox = this.x, oz = this.z;
-    collider.props = this.floor.solids;           // stairwell and furniture, set when the floor is built
+    collider.props = this.floor.solids; collider.radius = this.r;
     if (!Player.prototype.blocked.call(collider, this.floor, nx, this.z)) this.x = nx;
     if (!Player.prototype.blocked.call(collider, this.floor, this.x, nz)) this.z = nz;
-    if (step > 0.005 && Math.hypot(this.x - ox, this.z - oz) < step * 0.3) this.stuckT += dt; else this.stuckT = Math.max(0, this.stuckT - dt * 2);
-    this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), 7 * dt);
+    if (step > 0.005 && Math.hypot(this.x - ox, this.z - oz) < step * 0.3) this.stuckT += dt;
+    else this.stuckT = Math.max(0, this.stuckT - dt * 2);
+    this.faceMove(dx, dz, dt);
     this.walkT += step * 5;
     return Math.hypot(tx - this.x, tz - this.z);
   }
+  faceMove(dx, dz, dt) { this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), 7 * dt); }
 
+  // Every one of these is the base number times the type's own multiplier, so
+  // a wolf is fast and short-reaching and a brute is slow and heavy without a
+  // single branch on what kind of creature this is.
   get atkSpd() { return TUNE.enemyAtkSpd * this.spdRoll; }
-  get windT_() { return TUNE.windup / Math.sqrt(this.atkSpd) * (this.boss ? 1.35 : 1); }   // wind-up shrinks slower than the cooldown so the zone stays readable; the boss telegraphs longer
-  get reach() { return TUNE.enemyReach * (this.boss ? 1.4 : 1); }
-  get chase() { return this.boss ? TUNE.bossSpeed : TUNE.chaseSpeed; }
-  get cooldown() { return TUNE.enemyCooldown / this.atkSpd; }
+  get windTime() { return TUNE.windup / Math.sqrt(this.atkSpd) * (this.boss ? 1.35 : 1) * this.T.windMul; }
+  // Every field the table normalises is a MULTIPLIER on the goblin's number,
+  // defaulting to 1, so the plain guard is the baseline by construction and a
+  // missing field can never mean "zero reach".
+  get reach() { return TUNE.enemyReach * (this.boss ? 1.4 : this.T.reach); }
+  get chase() { return (this.boss ? TUNE.bossSpeed : TUNE.chaseSpeed * this.T.speed); }
+  get cooldown() { return TUNE.enemyCooldown / this.atkSpd * this.T.cdMul; }
+  // How much a sneak attack is allowed to multiply damage by. A brute or a
+  // wolf is too big or too alert to be taken out by one quiet dagger, so the
+  // multiplier is capped rather than the attack being refused: creeping up on
+  // one is still worth doing, it just is not an instant kill. The table's
+  // default of 99 is its way of saying "no cap".
+  get sneakCap() { return this.T.sneakCap; }
 
-  lookAround(dt) { this.lookT += dt; this.yaw += Math.cos(this.lookT * 2.2) * 1.4 * dt; }
+  // ---- names js/boss.js uses -------------------------------------------
+  // The boss brain came from a codebase that called these things by slightly
+  // different names. Aliasing them here is better than renaming throughout
+  // the guard brain, because it keeps the boss logic readable against its own
+  // documentation while the rest of the file keeps its own vocabulary.
+  get last() { return this.belief || { x: this.x, z: this.z }; }
+  // Wind-up for the current move: a named move states its own, and anything
+  // without one falls back to the ordinary swing timing.
+  get windT_() {
+    const mv = this.bs && this.bs.mv;
+    if (mv && mv.wind > 0) return mv.wind;
+    return this.windTime;
+  }
+  // How tall this creature's model is in its own units, which is what the
+  // hit-zone maths divides by.
+  get scaleK() { return this.scale; }
 
-  set(state) { this.state = state; this.wait = 0; this.lookT = 0; this.rp = 0; if (state === 'alerted') { this.aware = 1; this.atkCd = 0.5; } }
+  lookAround(dt) { this.lookT += dt; this.yaw += Math.cos(this.lookT * 2.0) * 1.5 * dt; }
 
-  // Returns true if the enemy died from this hit.
   hurt(dmg, player) {
-    this.hp -= dmg; this.hitT = 0.14;
-    if (this.hp <= 0) { this.dead = true; this.winding = false; this.icon.visible = false; this.cone.visible = false; return true; }
-    if (!this.boss) { this.stun = 0.35; this.winding = false; }     // the boss shrugs hits off (only a parry staggers it)
-    this.last = { x: player.x, z: player.z };
-    if (this.state !== 'alerted') this.set('alerted');
+    this.hp -= dmg; this.hitT = 0.16;
+    if (this.hp <= 0) { this.dead = true; this.winding = false; return true; }
+    // Most things flinch and lose the swing they were building. A boss, a
+    // brute or a bouncer does not: you cannot stunlock them, which is what
+    // makes them a fight rather than a sequence of free hits.
+    if (!this.boss && !this.noStagger) { this.stun = 0.35; this.winding = false; }
+    this.belief = { x: player.x, z: player.z };
+    this.jumpy = 1;
+    if (this.state !== 'alert') this.set('alert');
     return false;
   }
 
-  // noise: { r } radius of what the player is making right now.
-  // Returns the zone ('head' | 'body' | 'legs') of an attack that lands this frame, else null.
-  update(dt, player, noise) {
+  // ---- the tick ---------------------------------------------------------
+  update(dt, player, noise, enemies, lightMap) {
     if (this.dead) { this.deadT += dt; this.sync(dt); return null; }
     const f = this.floor;
-    const dx = player.x - this.x, dz = player.z - this.z, dist = Math.hypot(dx, dz) || 0.001;
-    if (this.boss && this.dormant) {   // waits in the middle of the arena and ignores sights and sounds until you are close
-      if (dist >= TUNE.bossWake) { this.sync(dt); return null; }
-      this.dormant = false; this.justWoke = true; this.last = { x: player.x, z: player.z }; this.set('alerted');
+    this.jumpy = Math.max(0, this.jumpy - dt * 0.08);
+
+    // Statuses tick before anything decides anything, so a creature that
+    // freezes this frame cannot also swing this frame. Bleed and burn are
+    // returned as damage and applied here; dying to one counts as a kill, so
+    // the body and its loot appear exactly as they would from a blow.
+    const dot = this.st.update(dt);
+    if (dot > 0 && !this.dead) {
+      this.hp -= dot;
+      if (this.hp <= 0) { this.dead = true; this.winding = false; if (this.onDot) this.onDot(this); this.sync(dt); return null; }
     }
-    const los = hasLOS(f, this.x, this.z, player.x, player.z);
-    const range = (player.crouching ? VIS_RANGE * 0.55 : player.sprinting ? VIS_RANGE * 1.25 : VIS_RANGE) * player.stealthMul;
-    const cosA = (dx * -Math.sin(this.yaw) + dz * -Math.cos(this.yaw)) / dist;
-    this.seen = los && dist < range && cosA > COS_HALF_FOV;
+    if (this.st.has('stun') || this.st.has('freeze')) { this.winding = false; this.stun = Math.max(this.stun, dt); }
 
-    if (this.seen) {
-      this.aware = Math.min(1, this.aware + (0.6 + 1.6 * (1 - dist / range)) * (player.stealthMul < 1 ? 0.6 : 1) * dt);
-      this.last = { x: player.x, z: player.z }; this.lostT = 0;
-    } else if (this.state === 'unaware') this.aware = Math.max(0, this.aware - 0.25 * dt);
-    else if (this.state === 'suspicious') this.aware = Math.max(0, this.aware - 0.08 * dt);
+    if (this.boss && this.dormant) {
+      const d = Math.hypot(player.x - this.x, player.z - this.z);
+      if (d >= TUNE.bossWake) { this.sync(dt); return null; }
+      this.dormant = false; this.justWoke = true;
+      this.belief = { x: player.x, z: player.z };
+      this.set('alert');
+      this.squad.call(this, player.x, player.z, f, enemies, true);
+    }
 
-    // Noise events: { x, z, r, src }. Walls halve how far a sound carries; a guard ignores its own noise.
-    if (this.state !== 'alerted') {
+    const { dist, dx, dz, los } = this.perceive(dt, player, lightMap);
+
+    // noises the world made this frame
+    if (this.state !== 'alert') {
       for (const n of noise.events) {
         if (n.src === this) continue;
         const nd = Math.hypot(n.x - this.x, n.z - this.z);
-        if (nd < n.r * (hasLOS(f, this.x, this.z, n.x, n.z) ? 1 : HEAR_THROUGH_WALLS)) {
-          this.aware = Math.max(this.aware, 0.5);
-          this.last = { x: n.x, z: n.z };
-        }
+        const reach = n.r * (hasLOS(f, this.x, this.z, n.x, n.z) ? 1 : HEAR_THROUGH_WALLS);
+        if (nd < reach) this.hear(n.x, n.z, clamp(0.4 + (1 - nd / reach) * 0.4, 0.4, 0.85));
+      }
+    }
+
+    // bodies on the floor are evidence
+    if (this.state !== 'alert') {
+      for (const c of this.squad.corpses) {
+        if (Math.hypot(c.x - this.x, c.z - this.z) > TUNE.corpseAlarm) continue;
+        if (!hasLOS(f, this.x, this.z, c.x, c.z)) continue;
+        if (c.seenBy && c.seenBy.has(this)) continue;
+        (c.seenBy = c.seenBy || new Set()).add(this);
+        this.belief = { x: c.x, z: c.z };
+        this.set('alert'); this.jumpy = 1;
+        this.squad.call(this, c.x, c.z, f, enemies, true);
+        if (typeof flash === 'function') flash('A guard has found a body.', 'bad');
       }
     }
 
     let attack = null;
-    if (this.state !== 'alerted' && this.aware >= 1) this.set('alerted');
-    if (this.state === 'alerted' && !this.shouted) { this.shouted = true; noise.emit(this.x, this.z, SHOUT_R, this); }   // calls nearby guards
-    if (this.state !== 'alerted') this.shouted = false;
+    if (this.state !== 'alert' && this.aware >= 1) {
+      this.set('alert');
+      this.squad.call(this, player.x, player.z, f, enemies, true);
+      this.shouted = true;
+    }
+    if (this.state !== 'alert') this.shouted = false;
     if (this.stun > 0) { this.stun -= dt; this.winding = false; this.sync(dt); return null; }
 
     switch (this.state) {
-      case 'unaware': {
-        if (this.aware >= 0.35 && this.last) { this.set('suspicious'); break; }
+      case 'post': {
+        if (this.aware >= 0.3 && this.belief) { this.set('suspect'); break; }
+        // a sentry scans a slow arc across its approach
+        this.lookT += dt;
+        this.yaw = this.post.yaw + Math.sin(this.lookT * 0.5) * 0.9;
+        const back = Math.hypot(this.post.x - this.x, this.post.z - this.z);
+        if (back > 0.6) this.goTo(this.post.x, this.post.z, SPEED.patrol, dt, enemies);
+        break;
+      }
+      case 'patrol': {
+        if (this.aware >= 0.3 && this.belief) { this.set('suspect'); break; }
         if (this.wait > 0) { this.wait -= dt; this.lookAround(dt * 0.4); break; }
         const p = this.route[this.ri];
-        if (this.goTo(p.x, p.z, SPEED.patrol, dt) < 0.7) { this.ri = (this.ri + 1) % this.route.length; this.wait = 2; }
+        if (!p) { this.ri = 0; break; }
+        if (this.goTo(p.x, p.z, SPEED.patrol, dt, enemies) < 0.8) {
+          this.ri = (this.ri + 1) % this.route.length;
+          this.wait = 1.4 + this.rng() * 2.2;
+        }
         break;
       }
-      case 'suspicious': {
+      case 'suspect': {
+        // walks up to look, does not commit; if it finds nothing it shrugs
+        if (!this.belief) { this.set(this.sentry ? 'post' : 'patrol'); break; }
         if (this.wait > 0) {
           this.wait -= dt; this.lookAround(dt);
-          if (this.wait <= 0) { this.aware = 0; this.last = null; this.set('unaware'); }
+          if (this.wait <= 0) { this.aware *= 0.3; this.belief = null; this.set(this.sentry ? 'post' : 'patrol'); }
           break;
         }
-        if (this.goTo(this.last.x, this.last.z, SPEED.investigate, dt) < 0.8) this.wait = 3;
+        if (this.goTo(this.belief.x, this.belief.z, SPEED.investigate, dt, enemies) < 1.0) this.wait = 2.5 + this.rng() * 2;
+        if (this.aware > 0.75 && !this.shouted) {
+          this.shouted = true;
+          this.squad.call(this, this.belief.x, this.belief.z, f, enemies, false);
+        }
         break;
       }
-      case 'alerted': {
+      case 'investigate': {
+        if (!this.belief) { this.set('search'); break; }
+        if (this.goTo(this.belief.x, this.belief.z, SPEED.search, dt, enemies) < 1.0) this.set('search');
+        break;
+      }
+      case 'alert': {
+        // A boss hands the whole state off to its move list. It still had its
+        // senses run above, so it sees and hears exactly as a guard does; what
+        // changes is that it picks a named move out of its definition instead
+        // of simply swinging.
+        if (this.boss && this.def) { attack = bossUpdate(this, dt, player, noise, dist, los); break; }
         this.atkCd -= dt;
         if (this.winding) {
           this.windT += dt;
-          if (this.windT < this.windT_) this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), 4 * dt);   // locked once the swing starts
-          if (this.windT >= this.windT_ + STRIKE_T) {
+          if (this.windT < this.windTime) this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), 4 * dt);
+          if (this.windT >= this.windTime + STRIKE_T) {
             this.winding = false; this.atkCd = this.cooldown;
-            noise.emit(this.x, this.z, CLASH_R, this);                  // a fight is loud
+            noise.emit(this.x, this.z, CLASH_R, this);
             if (dist <= this.reach + 0.5) attack = this.zone;
+            this.strafe = this.rng() < 0.5 ? 1 : -1;      // reposition after every swing
+            this.strafeT = 0.5;
           }
           break;
         }
-        if (dist > 1.0 || !this.seen) {
-          if (this.goTo(this.last.x, this.last.z, this.chase, dt) < 0.8 && !this.seen) this.lostT += dt;
-        } else this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), 7 * dt);
-        if (!this.seen) this.lostT += dt * 0.5;
-        if (dist < this.reach && los && this.atkCd <= 0) { this.winding = true; this.windT = 0; this.zone = pickZone(); }
-        if (this.lostT > 3) { this.aware = 0.6; this.set('searching'); }
-        break;
-      }
-      case 'searching': {
-        if (this.wait > 0) {
-          this.wait -= dt; this.lookAround(dt);
-          if (this.wait <= 0) { this.aware = 0; this.last = null; this.set('unaware'); }
+
+        const pressing = this.boss || this.squad.engaged.includes(this);
+        if (!this.seen && this.confidence <= 0) this.lostT += dt;
+        else this.lostT = Math.max(0, this.lostT - dt);
+
+        // ---- things that shoot ---------------------------------------
+        // An archer or a shaman does not want to be next to you. It holds a
+        // band of distance, backing off when you close and stepping up when
+        // you break away, and it only looses when it can actually see you.
+        // It never takes a flank slot, so it is not competing with the melee
+        // for a place in the ring - which is what makes a mixed room feel
+        // like a fight on two fronts instead of a queue.
+        const R = this.T.ranged;
+        if (R && !this.stun) {
+          this.castT = (this.castT || 0) - dt;
+          const tooClose = dist < R.min, tooFar = dist > R.max;
+          this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), 6 * dt);
+          if (tooFar) {
+            const t = this.belief || { x: player.x, z: player.z };
+            this.goTo(t.x, t.z, this.chase, dt, enemies);
+          } else if (tooClose) {
+            // Back away along the line to the player, never through a wall.
+            const bx = this.x + (dx / dist) * -this.chase * dt, bz = this.z + (dz / dist) * -this.chase * dt;
+            collider.props = this.floor.solids; collider.radius = this.r;
+            if (!Player.prototype.blocked.call(collider, this.floor, bx, bz)) { this.x = bx; this.z = bz; this.walkT += this.chase * dt * 5; }
+          }
+          if (this.casting) {
+            this.castWind += dt;
+            if (this.castWind >= (R.wind || 0.8)) {
+              this.casting = false;
+              this.castT = R.cd || 2;
+              if (los) this.shoot = { kind: R.kind, speed: R.speed || 20 };   // main.js reads and clears this
+            }
+          } else if (los && this.seen && !tooFar && this.castT <= 0) {
+            this.casting = true; this.castWind = 0;
+          }
           break;
         }
-        if (this.goTo(this.last.x, this.last.z, SPEED.search, dt) < 0.8) this.wait = 4;
+
+        if (pressing) {
+          if (dist > this.reach * 0.85) {
+            const t = this.belief || { x: player.x, z: player.z };
+            this.goTo(t.x, t.z, this.chase, dt, enemies);
+          } else {
+            // in range: hold, face, and sidestep so a fight has movement in it
+            this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), 7 * dt);
+            this.strafeT -= dt;
+            if (this.strafeT <= 0) { this.strafeT = 0.8 + this.rng(); this.strafe *= -1; }
+            const px = -dz / dist, pz = dx / dist;
+            const sp = SPEED.circle * 0.55 * this.strafe;
+            const nx = this.x + px * sp * dt, nz = this.z + pz * sp * dt;
+            collider.props = this.floor.solids; collider.radius = this.r;
+            if (!Player.prototype.blocked.call(collider, this.floor, nx, nz)) { this.x = nx; this.z = nz; }
+            this.walkT += Math.abs(sp) * dt * 5;
+          }
+          if (dist < this.reach && los && this.atkCd <= 0) { this.winding = true; this.windT = 0; this.zone = pickZone(this.T.zones, this.rng); }
+        } else {
+          // circling: hold a flank slot and wait for a turn to come in
+          const a = this.squad.slots.get(this) ?? Math.atan2(this.z - player.z, this.x - player.x);
+          const tx = player.x + Math.cos(a) * TUNE.flankRadius;
+          const tz = player.z + Math.sin(a) * TUNE.flankRadius;
+          this.goTo(tx, tz, SPEED.circle, dt, enemies);
+          this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), 6 * dt);
+        }
+
+        if (this.lostT > 2.6) { this.aware = 0.7; this.set('search'); }
+        break;
+      }
+      case 'search': {
+        this.searchT -= dt;
+        if (this.searchT <= 0) {
+          this.aware = 0; this.belief = null; this.jumpy = 0.4;
+          this.set(this.sentry ? 'post' : 'patrol');
+          break;
+        }
+        if (this.wait > 0) { this.wait -= dt; this.lookAround(dt); break; }
+        if (!this.searchSpots.length) { this.buildSearchPlan(); if (!this.searchSpots.length) { this.searchT = 0; break; } }
+        const s = this.searchSpots[0];
+        if (this.goTo(s.x, s.z, SPEED.search, dt, enemies) < 1.0) { this.searchSpots.shift(); this.wait = 1.2 + this.rng(); }
         break;
       }
     }
+
     this.sync(dt);
     return attack;
   }
 
-  sync(dt) {
+  // ---- animation --------------------------------------------------------
+  sync(dt, camera) {
     const m = this.mesh;
-    m.position.set(this.x, 0, this.z); m.rotation.y = this.yaw;
-    if (this.dead) {   // tip over backward, then stay down
-      const k = Math.min(1, this.deadT / 0.4);
-      m.rotation.x = k * Math.PI / 2; m.position.y = k * 0.18;
+    m.position.set(this.x, 0, this.z);
+    m.rotation.y = this.yaw;
+
+    if (this.dead) {
+      const k = Math.min(1, this.deadT / 0.45);
+      m.rotation.x = k * Math.PI / 2 * 0.98;
+      m.position.y = k * 0.2 * this.scale;
+      this.markerAlpha = 0;
+      this.writeBones(true);
       return;
     }
-    const sw = Math.sin(this.walkT) * 0.6;
-    this.legs[0].rotation.x = sw; this.legs[1].rotation.x = -sw;
 
-    // Target pose: [upper x, upper y, right arm x, left arm x, dip].
-    // Alerted guards hold the club forward; a staggered one rocks back; an attack goes
-    // raise (zone readable) -> strike (fast) -> recover, using ATTACK_POSES.
-    let target = [0, 0, this.state === 'alerted' ? 0.7 : sw * 0.8, -sw * 0.8, 0];
+    const sw = Math.sin(this.walkT) * 0.6;
+    let target = [0, 0, this.state === 'alert' ? 0.7 : sw * 0.8, -sw * 0.8, 0];
     let snap = false;
     if (this.stun > 0) target = [0.35, 0, -0.3, -0.3, 0];
     else if (this.winding) {
-      const [A, B] = ATTACK_POSES[this.zone], w = this.windT_;
+      const [A, B] = ATTACK_POSES[this.zone], w = this.windTime;
       if (this.windT < w) {
         const k = easeInOut(Math.min(1, this.windT / (w * 0.75)));
         target = A.map(v => v * k);
@@ -392,21 +883,78 @@ class Enemy {
     }
     const e = snap ? 1 : 1 - Math.exp(-14 * dt);
     for (let i = 0; i < 5; i++) this.pose[i] += (target[i] - this.pose[i]) * e;
-    const p = this.pose;
-    this.upper.rotation.x = p[0]; this.upper.rotation.y = p[1]; this.upper.position.y = 0.7 - p[4];
-    this.arms[1].rotation.x = p[2]; this.arms[0].rotation.x = p[3];
-    // hit flash
-    this.hitT = Math.max(0, this.hitT - dt);
-    for (const mat of this.mats) mat.emissive.setHex(this.hitT > 0 ? 0xaa2010 : 0x000000);
 
-    const show = this.state !== 'unaware' || this.aware > 0.2;
-    this.icon.visible = show;
-    if (show) {
-      const alerted = this.state === 'alerted';
-      this.icon.material.map = alerted ? ICONS.a : this.state === 'searching' ? ICONS.s : ICONS.q;
-      this.icon.material.opacity = alerted ? 1 : 0.35 + 0.65 * this.aware;
-      this.icon.scale.setScalar(alerted ? 0.9 : 0.5 + 0.3 * this.aware);
+    this.legSwing = sw;
+    this.hitT = Math.max(0, this.hitT - dt);
+    const showMark = this.state !== 'patrol' && this.state !== 'post' || this.aware > 0.2;
+    this.markerAlpha += ((showMark ? 1 : 0) - this.markerAlpha) * (1 - Math.exp(-9 * dt));
+    this.writeBones(false, camera);
+  }
+
+  // Compose the seven bone matrices. Children are multiplied through on the
+  // CPU because one matrix per vertex is all the shader needs.
+  writeBones(dead, camera) {
+    const B = this.bones, p = this.pose;
+    const T = (x, y, z) => new THREE.Matrix4().makeTranslation(x, y, z);
+    const pivot = (px, py, pz, rx, ry, rz) => {
+      const m = T(px, py, pz);
+      m.multiply(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx, ry, rz, 'YXZ')));
+      m.multiply(T(-px, -py, -pz));
+      return m;
+    };
+    if (this.rig === 'quad') {
+      // A four-legged gait is diagonal: front-left swings with back-right.
+      // Getting that pairing right is most of what makes an animal look like
+      // it is walking rather than hopping.
+      const h = (this.body && this.body.height) || 0.9;
+      const sw = dead ? 0 : (this.legSwing || 0);
+      const bob = dead ? 0 : Math.sin(this.walkT * 2) * h * 0.022;
+      B[1].copy(T(0, bob, 0).multiply(pivot(0, h * 0.7, 0, p[0] * 0.25, 0, 0)));
+      B[2].copy(T(0, bob, 0).multiply(pivot(0, h * 0.62, -h * 0.4,  sw, 0, 0)));
+      B[3].copy(T(0, bob, 0).multiply(pivot(0, h * 0.62, -h * 0.4, -sw, 0, 0)));
+      B[4].copy(T(0, bob, 0).multiply(pivot(0, h * 0.62,  h * 0.33, -sw, 0, 0)));
+      B[5].copy(T(0, bob, 0).multiply(pivot(0, h * 0.62,  h * 0.33,  sw, 0, 0)));
+      // The head drops and thrusts forward on a lunge, which is this body's
+      // only way of telegraphing a bite.
+      const lunge = this.winding ? Math.min(1, this.windT / Math.max(0.01, this.windTime)) : 0;
+      B[6].copy(T(0, bob - lunge * h * 0.12, -lunge * h * 0.16).multiply(pivot(0, h * 0.8, 0, lunge * 0.5, 0, 0)));
+    } else if (this.rig === 'float') {
+      // Nothing holds it up, so the bob is the whole performance: the body
+      // rises and falls and the covers beat slightly out of phase with it.
+      const t = this.walkT * 0.6 + this.seed * 0.01;
+      const bob = dead ? -0.9 : Math.sin(t * 2.2) * 0.10;
+      const beat = dead ? 0 : 0.5 + Math.sin(t * 3.4) * 0.45 + (this.winding ? 0.7 : 0);
+      B[1].copy(T(0, bob, 0).multiply(pivot(0, 1.0, 0, Math.sin(t * 1.7) * 0.12, 0, Math.sin(t) * 0.1)));
+      B[2].copy(T(0, bob, 0).multiply(pivot(-0.05, 1.0, 0, 0, -beat, 0)));
+      B[3].copy(T(0, bob, 0).multiply(pivot(0.05, 1.0, 0, 0, beat, 0)));
+      B[4].identity(); B[5].identity(); B[6].identity();
+    } else {
+      const upper = pivot(0, 0.7, 0, p[0], p[1], 0).multiply(T(0, -p[4], 0));
+      B[1].copy(upper);
+      B[2].copy(upper.clone().multiply(pivot(0.38, 1.38, 0, p[2], 0, 0)));
+      B[3].copy(upper.clone().multiply(pivot(-0.38, 1.38, 0, p[3], 0, 0)));
+      const sw = dead ? 0 : (this.legSwing || 0);
+      B[4].copy(pivot(-0.15, 0.7, 0, sw, 0, 0));
+      B[5].copy(pivot(0.15, 0.7, 0, -sw, 0, 0));
+      B[6].copy(B[2]);                                 // weapon rides the right hand
     }
-    this.cone.material.color.setHex(this.state === 'alerted' ? 0xff4030 : this.state === 'unaware' ? 0xffd23a : 0xff9a30);
+
+    // the marker turns to face the camera and fades with certainty
+    if (camera) {
+      const want = Math.atan2(camera.position.x - this.x, camera.position.z - this.z) - this.yaw;
+      B[7].copy(pivot(0, this.markerY || 2.2, 0, 0, want, 0));
+    }
+    const alerted = this.state === 'alert';
+    const col = alerted ? [1.0, 0.22, 0.18] : this.state === 'search' ? [1.0, 0.54, 0.16] : [1.0, 0.82, 0.22];
+    const a = this.markerAlpha * (alerted ? 1 : 0.35 + 0.65 * this.aware);
+    this.tints[7].set(col[0] * a, col[1] * a, col[2] * a, a);
+
+    // hit flash rides on the tint of every body bone, no material swap
+    const f = this.hitT > 0 ? 1 : 0;
+    for (let i = 0; i <= 6; i++) this.tints[i].set(1, f ? 0.55 : 1, f ? 0.45 : 1, f * 0.35);
+    this.tints[0].set(1, f ? 0.55 : 1, f ? 0.45 : 1, f * 0.35);
   }
 }
+
+const collider = { radius: 0.42, props: [] };
+const NO_ONE = [];     // shared empty list, so the default costs no allocation

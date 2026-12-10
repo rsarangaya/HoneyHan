@@ -1,93 +1,284 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>HoneyHan</title>
+<title>HoneyHan â€” Reforged</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: system-ui, sans-serif; color: #eee; }
+  :root {
+    --gold: #e8c860;
+    --ink: #0b0906;
+    --paper: #efe6d2;
+    --bad: #d8453f;
+    --good: #5ec46f;
+    --stam: #e0b24a;
+    --ui: 13px/1.45 "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font: var(--ui); color: var(--paper);
+               user-select: none; -webkit-user-select: none; }
   #game { width: 100%; height: 100%; display: block; }
-  .hud { position: fixed; pointer-events: none; text-shadow: 0 1px 3px #000; }
-  #top { top: 12px; left: 14px; line-height: 1.4; }
-  #top b { font-size: 18px; }
-  #top span { display: block; opacity: .75; font-size: 13px; }
-  #mini { position: fixed; top: 12px; right: 12px; width: 176px; height: 176px; border: 1px solid #555; background: #000; opacity: .9; }
-  #msg { bottom: 18%; left: 0; right: 0; text-align: center; font-size: 20px; opacity: 0; transition: opacity .6s; }
-  #cross { top: 50%; left: 50%; width: 4px; height: 4px; margin: -2px; background: #fff8; border-radius: 50%; }
-  #help { bottom: 12px; left: 14px; font-size: 12px; opacity: .6; }
-  #prompt { top: 56%; left: 0; right: 0; text-align: center; font-size: 15px; display: none; }
-  #bar { display: block; width: 140px; height: 6px; margin: 6px auto 0; background: #0008; border: 1px solid #fff6; }
-  #barFill { height: 100%; width: 0; background: #e8c860; }
-  #log { bottom: 12px; left: 14px; width: 300px; font-size: 12px; text-shadow: 0 1px 2px #000; pointer-events: none; }
-  #log div { transition: opacity .5s; }
-  #stats { bottom: 12px; left: 0; right: 0; text-align: center; font-size: 13px; }
-  #slots { display: flex; gap: 6px; justify-content: center; margin-bottom: 6px; }
-  .slot { width: 112px; height: 40px; border: 1px solid #fff5; background: #0007; font-size: 11px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; line-height: 1.15; }
-  .slot i { font-style: normal; opacity: .55; font-size: 10px; }
-  #hp { width: 200px; height: 8px; margin: 0 auto 6px; background: #0008; border: 1px solid #fff5; }
-  #hpFill { height: 100%; background: #c0392b; }
-  #dev { top: 12px; left: 50%; transform: translateX(-50%); font-size: 12px; font-weight: 700; letter-spacing: .08em; color: #111; background: #e8c860; padding: 3px 10px; border-radius: 3px; display: none; }
-  #boss { top: 44px; left: 50%; transform: translateX(-50%); width: 360px; text-align: center; font-size: 13px; letter-spacing: .08em; display: none; }
-  #bossBar { height: 9px; margin-top: 3px; background: #0008; border: 1px solid #fff6; }
-  #bossFill { height: 100%; width: 100%; background: #a8281f; }
-  #flash { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(transparent 40%, #c00a 100%); opacity: 0; transition: opacity .35s; }
-  #stam { width: 200px; height: 5px; margin: -2px auto 6px; background: #0008; border: 1px solid #fff5; }
-  #stamFill { height: 100%; background: #4cc36a; }
-  #hitmark { top: 40%; left: 0; right: 0; text-align: center; font-size: 18px; font-weight: 700; letter-spacing: .06em; opacity: 0; transition: opacity .3s; }
-  #overlay { position: fixed; inset: 0; background: #000c; display: flex; align-items: center; justify-content: center; text-align: center; cursor: pointer; }
-  #overlay h1 { margin: 0 0 8px; }
-  #overlay p { margin: 6px 0; opacity: .85; }
-  #overlay h1 { color: #e8c860; }
-  #overlay ul { text-align: left; display: inline-block; margin: 6px 0; padding-left: 20px; line-height: 1.5; }
-  #overlay .small { font-size: 12px; opacity: .6; }
-  .wbtn { font: 13px system-ui; padding: 5px 14px; cursor: pointer; margin: 0 4px; }
+
+  .hud { position: fixed; pointer-events: none; z-index: 5; }
+
+  /* ---- reticle: a dot that opens up when you swing ---- */
+  #cross { top: 50%; left: 50%; width: 22px; height: 22px; margin: -11px; }
+  #cross i { position: absolute; left: 50%; top: 50%; width: 2px; height: 5px; margin-left: -1px;
+             background: #fff; opacity: .72; border-radius: 1px; transform-origin: 50% 50%;
+             box-shadow: 0 0 3px #000; transition: opacity .12s; }
+  #cross b { position: absolute; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px;
+             background: #fff; border-radius: 50%; opacity: .85; box-shadow: 0 0 3px #000; }
+
+  /* ---- top left: floor and objective ---- */
+  #top { top: 14px; left: 18px; }
+  #top .floor { font-size: 15px; font-weight: 600; letter-spacing: .04em; }
+  #top .theme { font-size: 12px; opacity: .62; }
+  #obj { margin-top: 7px; font-size: 12px; opacity: .8; display: flex; align-items: center; gap: 7px; }
+  #obj::before { content: ''; width: 6px; height: 6px; background: var(--gold); border-radius: 50%;
+                 box-shadow: 0 0 7px var(--gold); flex: none; }
+
+  /* ---- minimap ---- */
+  #mapWrap { top: 14px; right: 16px; width: 186px; }
+  #mini { width: 186px; height: 186px; display: block; border-radius: 3px;
+          background: #06070a; box-shadow: 0 0 0 1px #ffffff1f, 0 6px 22px #000a; }
+  #mapLegend { font-size: 10px; opacity: .45; text-align: right; margin-top: 4px; letter-spacing: .04em; }
+
+  /* ---- stealth meter: the single most useful thing the old build lacked ---- */
+  #stealth { top: 50%; left: 50%; transform: translate(-50%, 46px); width: 120px; text-align: center;
+             opacity: 0; transition: opacity .25s; }
+  #stealth .bar { height: 3px; background: #0008; border-radius: 2px; overflow: hidden; }
+  #stealth .bar i { display: block; height: 100%; width: 0; background: var(--gold); transition: width .1s linear; }
+  #stealth .txt { font-size: 10px; letter-spacing: .14em; margin-top: 4px; opacity: .8; text-transform: uppercase; }
+
+  /* ---- bottom centre: vitals ---- */
+  #vitals { bottom: 18px; left: 50%; transform: translateX(-50%); width: 420px; text-align: center; }
+  .meter { height: 7px; background: #00000099; border-radius: 4px; overflow: hidden; margin: 0 auto 5px;
+           box-shadow: inset 0 0 0 1px #ffffff20; }
+  .meter i { display: block; height: 100%; width: 100%; transition: width .18s; }
+  #hp { width: 260px; } #hpFill { background: linear-gradient(90deg, #a32a25, #d8453f); }
+  #stam { width: 220px; height: 4px; } #stamFill { background: var(--stam); }
+
+  #slots { display: flex; gap: 7px; justify-content: center; margin-top: 10px; }
+  .slot { width: 96px; height: 42px; border-radius: 4px; background: #0a0806cc; display: flex;
+          flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+          box-shadow: inset 0 0 0 1px #ffffff24; font-size: 11px; line-height: 1.2; padding: 0 5px; }
+  .slot u { text-decoration: none; opacity: .38; font-size: 9px; letter-spacing: .1em; }
+  .slot span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 88px; }
+  #line { margin-top: 8px; font-size: 11.5px; opacity: .72; letter-spacing: .02em; }
+  #line b { font-weight: 600; }
+
+  /* ---- interaction prompt ---- */
+  #prompt { top: 58.5%; left: 50%; transform: translateX(-50%); text-align: center; display: none;
+            text-shadow: 0 1px 4px #000; }
+  #prompt .k { display: inline-block; min-width: 20px; padding: 1px 6px; border-radius: 3px;
+               background: #efe6d2; color: #16120c; font-weight: 700; font-size: 11px; margin-right: 6px; }
+  #prompt .t { font-size: 13.5px; }
+  #bar { width: 170px; height: 3px; background: #0008; border-radius: 2px; margin: 7px auto 0; overflow: hidden; }
+  #barFill { display: block; height: 100%; width: 0; background: var(--gold); }
+
+  /* ---- messages and log ---- */
+  #msg { bottom: 27%; left: 0; right: 0; text-align: center; font-size: 17px; opacity: 0;
+         transition: opacity .5s; text-shadow: 0 2px 10px #000; }
+  #log { bottom: 18px; left: 18px; width: 300px; }
+  #log div { font-size: 11.5px; margin-top: 2px; opacity: .85; transition: opacity .4s;
+             text-shadow: 0 1px 3px #000; }
+
+  #hitmark { top: 41%; left: 0; right: 0; text-align: center; font-size: 17px; font-weight: 700;
+             letter-spacing: .07em; opacity: 0; transition: opacity .25s; text-shadow: 0 2px 8px #000; }
+
+  /* ---- directional damage ---- */
+  #dmg { inset: 0; }
+  #dmg i { position: absolute; left: 50%; top: 50%; width: 180px; height: 180px; margin: -90px;
+           border-radius: 50%; opacity: 0; transition: opacity .5s;
+           background: conic-gradient(from -18deg, #ff3a2ecc, transparent 36deg);
+           -webkit-mask: radial-gradient(transparent 56%, #000 78%);
+           mask: radial-gradient(transparent 56%, #000 78%); }
+  #flash { position: fixed; inset: 0; pointer-events: none; z-index: 6; opacity: 0;
+           transition: opacity .35s; background: radial-gradient(transparent 36%, #b2201acc 100%); }
+
+  /* ---- boss ---- */
+  #boss { top: 22px; left: 50%; transform: translateX(-50%); width: 420px; text-align: center; display: none; }
+  #boss .nm { font-size: 13px; letter-spacing: .22em; text-transform: uppercase; opacity: .9; margin-bottom: 5px; }
+  #bossBar { height: 6px; background: #00000099; border-radius: 3px; overflow: hidden; box-shadow: inset 0 0 0 1px #ffffff2a; }
+  #bossFill { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, #7d1d16, #c9382c); }
+
+  #alarm { top: 0; left: 0; right: 0; height: 3px; background: var(--bad); opacity: 0; transition: opacity .4s; }
+
+  #dev { top: 14px; left: 50%; transform: translateX(-50%); font-size: 11px; font-weight: 700;
+         letter-spacing: .1em; color: #140f04; background: var(--gold); padding: 3px 11px;
+         border-radius: 3px; display: none; }
+
+  #perf { bottom: 6px; right: 10px; font-size: 10px; opacity: .35; font-family: ui-monospace, monospace; }
+
+  /* ---- full-screen panels ---- */
+  .panel { position: fixed; inset: 0; z-index: 30; display: none; align-items: center; justify-content: center;
+           background: #04030288; backdrop-filter: blur(7px); }
+  .panel.on { display: flex; }
+  .win { width: min(880px, 94vw); max-height: 90vh; display: flex; flex-direction: column;
+         background: #14110ceb; border-radius: 8px; box-shadow: 0 0 0 1px #e8c86033, 0 30px 90px #000d;
+         padding: 20px 24px; overflow: hidden; }
+  .win h1 { margin: 0 0 4px; font-size: 26px; letter-spacing: .01em; color: var(--gold); font-weight: 600; }
+  .win h2 { margin: 0 0 14px; font-size: 12px; letter-spacing: .18em; text-transform: uppercase; opacity: .5; font-weight: 600; }
+  .win h3 { margin: 16px 0 7px; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; opacity: .55; }
+  .body { overflow: auto; flex: 1; padding-right: 6px; }
+  .body::-webkit-scrollbar { width: 7px; }
+  .body::-webkit-scrollbar-thumb { background: #ffffff22; border-radius: 4px; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 14px; flex-wrap: wrap; }
+  button { font: var(--ui); font-size: 12.5px; padding: 6px 13px; border-radius: 5px; cursor: pointer;
+           border: 0; background: #ffffff14; color: var(--paper); transition: background .12s; }
+  button:hover { background: #ffffff26; }
+  button.on { background: var(--gold); color: #16120c; font-weight: 600; }
+  button.primary { background: var(--gold); color: #16120c; font-weight: 600; padding: 9px 22px; font-size: 14px; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 14px;
+         padding: 7px 10px; border-radius: 5px; }
+  .row:nth-child(odd) { background: #ffffff08; }
+  .row button { min-width: 140px; }
+  .dim { opacity: .5; }
+  .note { min-height: 20px; color: var(--gold); font-size: 12px; margin-bottom: 8px; }
+  .foot { display: flex; justify-content: space-between; align-items: center; margin-top: 16px; gap: 12px; }
+  input[type=range] { width: 190px; accent-color: var(--gold); }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 9px; }
+  .card { background: #ffffff0a; border-radius: 6px; padding: 9px 11px; line-height: 1.4; }
+  .card .nm { font-weight: 600; font-size: 13.5px; }
+  .card ul { margin: 5px 0 0; padding-left: 16px; font-size: 11.5px; opacity: .8; }
+  .card.locked { opacity: .32; }
+
+  /* inventory */
+  .cols { display: grid; grid-template-columns: 210px 1fr 270px; gap: 16px; }
+  .box { background: #ffffff0a; border-radius: 5px; padding: 6px 9px; cursor: pointer; font-size: 12px;
+         line-height: 1.3; box-shadow: inset 0 0 0 1px #ffffff14; transition: background .1s; }
+  .box:hover { background: #ffffff18; }
+  .box.sel { box-shadow: inset 0 0 0 1.5px var(--gold); }
+  .box small { display: block; opacity: .5; font-size: 10px; }
+  .eq .box { margin-bottom: 7px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+  .grid .box.empty { opacity: .22; cursor: default; }
+  .detail { background: #ffffff08; border-radius: 6px; padding: 11px 13px; min-height: 230px; }
+  .detail .nm { font-size: 16px; font-weight: 600; }
+  .detail ul { margin: 8px 0; padding-left: 17px; font-size: 12px; }
+  .cmp { color: #93c4e8; font-size: 12px; margin-bottom: 8px; }
+  .quick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; margin-top: 14px; }
+  .sum { margin-top: 11px; opacity: .72; font-size: 11.5px; }
+
+  /* start screen */
+  #startWin { text-align: center; max-width: 560px; }
+  #startWin .lede { font-size: 13.5px; opacity: .78; margin: 0 0 16px; line-height: 1.6; }
+  #startWin .hint { font-size: 11.5px; opacity: .45; margin-top: 16px; }
+  .keys { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px 20px; text-align: left;
+          font-size: 12px; margin: 14px auto 4px; max-width: 420px; }
+  .keys div { display: flex; justify-content: space-between; opacity: .8; }
+  .keys b { font-weight: 600; opacity: .55; }
+  .tag { display: inline-block; font-size: 10px; letter-spacing: .14em; text-transform: uppercase;
+         background: #ffffff14; border-radius: 3px; padding: 2px 8px; margin-bottom: 12px; opacity: .7; }
 </style>
 </head>
 <body>
 <canvas id="game"></canvas>
-<div class="hud" id="top"><b id="floor"></b><span id="theme"></span><span id="seed"></span></div>
-<canvas id="mini" width="176" height="176"></canvas>
-<div class="hud" id="cross"></div>
+
+<div class="hud" id="top">
+  <div class="floor" id="floor"></div>
+  <div class="theme" id="theme"></div>
+  <div id="obj"><span id="objText"></span></div>
+</div>
+
+<div class="hud" id="mapWrap">
+  <canvas id="mini" width="372" height="372"></canvas>
+  <div id="mapLegend"></div>
+</div>
+
+<div class="hud" id="cross"><b></b><i id="cN"></i><i id="cS"></i><i id="cE"></i><i id="cW"></i></div>
+
+<div class="hud" id="stealth"><div class="bar"><i id="stealthFill"></i></div><div class="txt" id="stealthTxt">hidden</div></div>
+
+<div class="hud" id="boss"><div class="nm" id="bossName">Cave Warlord</div><div id="bossBar"><i id="bossFill"></i></div></div>
+<div class="hud" id="alarm"></div>
+<div class="hud" id="dev">DEV â€” 5Ã— speed Â· god Â· N next floor Â· M reveal</div>
+
+<div class="hud" id="prompt"><span class="k" id="promptKey">E</span><span class="t" id="promptText"></span><span id="bar"><i id="barFill"></i></span></div>
+
 <div class="hud" id="msg"></div>
-<div class="hud" id="dev">DEV: 5x SPEED &middot; GOD &middot; N next floor &middot; M reveal map</div>
-<div class="hud" id="boss"><div>Cave Warlord</div><div id="bossBar"><div id="bossFill"></div></div></div>
-<div id="flash"></div>
-<div class="hud" id="log"></div>
 <div class="hud" id="hitmark"></div>
-<div class="hud" id="prompt"><span id="promptText"></span><span id="bar"><span id="barFill" style="display:block"></span></span></div>
-<div class="hud" id="stats">
-  <div id="hp"><div id="hpFill"></div></div>
-  <div id="stam"><div id="stamFill"></div></div>
+<div class="hud" id="log"></div>
+<div class="hud" id="dmg"><i id="dmgArc"></i></div>
+<div id="flash"></div>
+
+<div class="hud" id="vitals">
+  <div class="meter" id="hp"><i id="hpFill"></i></div>
+  <div class="meter" id="stam"><i id="stamFill"></i></div>
   <div id="slots"></div>
   <div id="line"></div>
 </div>
-<div id="overlay"><div id="overlayText">
-  <h1>Welcome to HoneyHan!</h1>
-  <p><b>This is still a Work in Progress.</b></p>
-  <ul id="welcomeList">
-    <li>No shop yet, so gold is useless.</li>
-    <li>No bow yet, so arrows are useless.</li>
-    <li>Grab potions from potion shelves.</li>
-    <li>Equipment can be found in armories and loot.</li>
-    <li>Monsters have a chance to drop loot.</li>
-  </ul>
-  <p>Find the stairs on each floor. Four floors, then the boss arena on floor 5.</p>
-  <p><b>Give me feedback please, ty muah!</b></p>
-  <p class="small">Press Esc in game for the controls (you can change them) and the glossary.</p>
-  <p><button id="welcomeControls" class="wbtn">Controls</button> <button id="welcomeGlossary" class="wbtn">Glossary</button></p>
-  <p>Click anywhere else to start.</p>
+
+<div class="hud" id="perf"></div>
+
+<div class="panel on" id="start"><div class="win" id="startWin">
+  <div class="tag">Reforged build</div>
+  <h1>HoneyHan</h1>
+  <p class="lede">A first-person stealth crawl. Four floors, then whatever is sleeping on the fifth.<br>
+     Guards talk to each other, notice bodies, and look where you are not.<br>
+     Stay out of the light.</p>
+  <div class="keys" id="startKeys"></div>
+  <p><button class="primary" id="btnPlay">Descend</button>
+     <button id="btnOptions">Settings</button>
+     <button id="btnCodex">Codex</button></p>
+  <p class="hint">Esc pauses Â· Tab opens the pack Â· hold Q to lean round a corner</p>
 </div></div>
-<script src="lib/three.min.js"></script>
-<script src="js/controls.js"></script>
-<script src="js/gen.js"></script>
-<script src="js/player.js"></script>
-<script src="js/loot.js"></script>
-<script src="js/props.js"></script>
-<script src="js/enemy.js"></script>
-<script src="js/combat.js"></script>
-<script src="js/main.js"></script>
-<script src="js/ui.js"></script>
-<script src="js/menu.js"></script>
-<script src="js/tune.js"></script>
+
+<div class="panel" id="pause"></div>
+<div class="panel" id="inv"></div>
+
+<!-- Load-time error trap. Classic scripts fail silently one by one: a throw in
+     an early file leaves every later global undefined with nothing on screen to
+     say why. This records the first failure per file so a probe can read them. -->
+<script>
+window.__errs = [];
+window.addEventListener('error', function (e) {
+  window.__errs.push((e.filename || '?').split('/').slice(-2).join('/') + ':' + e.lineno + ':' + e.colno + '  ' + e.message);
+});
+</script>
+  <script src="lib/three.min.js"></script>
+
+  <!-- Rules and data. Pure: no DOM, no THREE, no rendering anywhere in here,
+       which is what lets the generator run headless, and lets two machines in
+       co-op build the same dungeon from one seed instead of shipping it. -->
+  <script src="js/core/base.js"></script>
+  <script src="js/core/combat.js"></script>
+  <script src="js/core/status.js"></script>
+  <script src="js/core/progress.js"></script>
+  <script src="js/core/hunger.js"></script>
+  <script src="js/core/wands.js"></script>
+  <script src="js/core/ranged.js"></script>
+  <script src="js/core/loot.js"></script>
+  <script src="js/core/shop.js"></script>
+  <script src="js/core/roomlayouts.js"></script>
+  <script src="js/core/gen.js"></script>
+  <script src="js/core/enemytypes.js"></script>
+  <script src="js/core/bossdefs.js"></script>
+  <script src="js/core/quests.js"></script>
+  <script src="js/core/player.js"></script>
+
+  <!-- The renderer: two shader programs, two textures, one batched mesh. -->
+  <script src="js/gfx/shaders.js"></script>
+  <script src="js/gfx/atlas.js"></script>
+  <script src="js/gfx/batch.js"></script>
+  <script src="js/gfx/lightmap.js"></script>
+  <script src="js/gfx/stage.js"></script>
+  <script src="js/gfx/projectiles.js"></script>
+  <script src="js/gfx/bossfx.js"></script>
+
+  <!-- Model recipes: what a chest, a goblin and a dragon are made of. -->
+  <script src="js/model/props.js"></script>
+  <script src="js/model/creatures.js"></script>
+  <script src="js/model/bossmodels.js"></script>
+
+  <script src="js/audio.js"></script>
+  <script src="js/world.js"></script>
+  <script src="js/enemy.js"></script>
+  <script src="js/boss.js"></script>
+  <script src="js/net/net.js"></script>
+  <script src="js/net/coop.js"></script>
+  <script src="js/ui/hud.js"></script>
+  <script src="js/ui/screens.js"></script>
+  <script src="js/main.js"></script>
 </body>
 </html>
