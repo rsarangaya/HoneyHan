@@ -60,6 +60,10 @@ class BoneTable {
       m.makeTranslation(px, py, pz)
        .multiply(new THREE.Matrix4().makeRotationFromQuaternion(q))
        .multiply(new THREE.Matrix4().makeTranslation(-px, -py, -pz));
+    } else if (a.pose) {
+      // any movement written in the object's own frame (the theme doors)
+      const frame = new THREE.Matrix4().makeRotationY(p.yaw).setPosition(p.x, p.y, p.z);
+      m.copy(frame).multiply(a.pose(p.t)).multiply(frame.clone().invert());
     } else if (a.slide) {
       const d = a.max || 1;
       const v = new THREE.Vector3(a.slide[0], a.slide[1], a.slide[2]);
@@ -201,7 +205,7 @@ function buildWorld(stage, floor, theme) {
     const b = chunkOf(dr.x, dr.y);
     const r = drawDoor(b, dr, theme, bones);
     doorObjs.push({ p: { kind: 'door', opened: false, x: dr.x, y: dr.y, lock: dr.lock, room: dr.room, keyLabel: dr.keyLabel },
-                    x: r.x, z: r.z, r: 0, bone: r.bone });
+                    x: r.x, z: r.z, r: 0, bone: r.bone, extra: r.extra });
   }
   for (const t of floor.torches) drawTorch(chunkOf(t.x, t.y), t, theme, emitters, !!floor.boss);
 

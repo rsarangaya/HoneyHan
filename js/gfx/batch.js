@@ -261,6 +261,60 @@ class Batch {
     return this;
   }
 
+  // Smooth ellipsoid (w, h, d are full sizes): sacks, boulders, bushes, fruit.
+  ell(w, h, d, st, rgb, x = 0, y = 0, z = 0, ry = 0) {
+    const R = 5, S = 8, a = w / 2, bb = h / 2, c = d / 2;
+    this.push(x, y, z, ry);
+    this._grow((R + 1) * (S + 1));
+    const base = this.n;
+    for (let i = 0; i <= R; i++) {
+      const ph = i / R * Math.PI, cy = Math.cos(ph), sr = Math.sin(ph);
+      for (let j = 0; j <= S; j++) {
+        const th = j / S * Math.PI * 2, px = sr * Math.cos(th) * a, py = cy * bb, pz = sr * Math.sin(th) * c;
+        this._vert(px, py, pz, px / (a * a), py / (bb * bb), pz / (c * c), st, rgb, -bb, bb);
+      }
+    }
+    for (let i = 0; i < R; i++) for (let j = 0; j < S; j++) {
+      const A = base + i * (S + 1) + j, B = A + 1, D = A + S + 1, C = D + 1;
+      this.idx.push(A, B, C, A, C, D);
+    }
+    return this.pop();
+  }
+
+  // Flat shape facing up: an ellipse, a ring (inner > 0, in units of rx), or
+  // with jag and rnd an irregular blot.
+  disc(rx, rz, st, rgb, x = 0, y = 0, z = 0, ry = 0, seg = 16, jag = 0, rnd = null, inner = 0) {
+    this._grow(seg * 4);
+    this.push(x, y, z, ry);
+    const k = [];
+    for (let i = 0; i < seg; i++) k.push(jag && rnd ? 1 - jag + rnd() * jag * 2 : 1);
+    const P = (i, s) => { const a = i / seg * Math.PI * 2, m = k[i % seg] * s; return [Math.cos(a) * rx * m, 0, Math.sin(a) * rz * m]; };
+    const up = p => this._vert(p[0], p[1], p[2], 0, 1, 0, st, rgb, 0, 0);
+    const f = inner ? inner / rx : 0;
+    for (let i = 0; i < seg; i++) {
+      if (f) this._quad([...P(i, 1), ...P(i, f), ...P(i + 1, f), ...P(i + 1, 1)], [0, 1, 0], st, rgb, 0, 0);
+      else { const c = up([0, 0, 0]), p1 = up(P(i + 1, 1)), p0 = up(P(i, 1)); this.idx.push(c, p1, p0); }
+    }
+    return this.pop();
+  }
+
+  // A profile [[radius, height], ...] spun round the y axis, bottom to top.
+  lathe(pts, seg, st, rgb, x = 0, y = 0, z = 0) {
+    this._grow((pts.length - 1) * seg * 4);
+    const lo = y + pts[0][1], hi = y + pts[pts.length - 1][1];
+    for (let k = 0; k < pts.length - 1; k++) {
+      const [r0, h0] = pts[k], [r1, h1] = pts[k + 1];
+      const len = Math.hypot(r1 - r0, h1 - h0) || 1, nr = (h1 - h0) / len, ny = (r0 - r1) / len;
+      for (let i = 0; i < seg; i++) {
+        const a0 = i / seg * Math.PI * 2, a1 = (i + 1) / seg * Math.PI * 2, am = (a0 + a1) / 2;
+        const P = (a, r, h) => [x + Math.cos(a) * r, y + h, z + Math.sin(a) * r];
+        this._quad([...P(a0, r0, h0), ...P(a0, r1, h1), ...P(a1, r1, h1), ...P(a1, r0, h0)],
+                   [Math.cos(am) * nr, ny, Math.sin(am) * nr], st, rgb, lo, hi);
+      }
+    }
+    return this;
+  }
+
   // ---- hand the whole thing to the GPU, once ----------------------------
   finish() {
     const g = new THREE.BufferGeometry();

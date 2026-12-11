@@ -11,15 +11,20 @@
 // ============================================================================
 
 const PROP_R = { chest: 0.6, barrel: 0.45, rubble: 0.5, rack: 0.7, potions: 0.7, vaultchest: 0.65,
-                 anvil: 0.6, cage: 0.75, sarcophagus: 0.8, well: 0.95, crate: 0.6 };
+                 anvil: 0.6, cage: 0.75, sarcophagus: 0.8, well: 0.95, crate: 0.6, pantry: 0.7 };
 const DECOR_R = { bed: 0.85, bookshelf: 0.8, weaponrack: 0.55, barrels: 0.8, crates: 0.8, table: 0.9,
                   longtable: 0.95, bench: 0.55, prepbench: 0.7, hearth: 0.9, furnace: 0.95, cauldron: 0.75,
                   quench: 0.5, sacks: 0.45, altar: 0.85, statue: 0.45, candles: 0.2, brazier: 0.45,
                   urn: 0.28, cellbars: 0.9, pillar: 0.6, boulder: 0.7,
                   rug: 0, bones: 0, banner: 0, chandelier: 0, beam: 0, moss: 0, shroom: 0, straw: 0,
-                  chain: 0, cobweb: 0, water: 0 };
+                  chain: 0, cobweb: 0, water: 0,
+                  // theme dressing (decor_themes.js)
+                  counter: 0.95, keg: 0.7, appletree: 0.55, hedge: 0.8, well: 0.85, log: 0.9, idol: 0.5, pew: 0.8,
+                  brokenaltar: 0.8, candlestand: 0.2, winerack: 0.8, mushroom: 0.6, orrery: 0.7, clock: 0.45,
+                  scrolltable: 0.9, globe: 0.5, stall: 0.9, rpillar: 0.7 };
 const EDGE_SHIFT = { chest: 0.85, barrel: 0.8, rubble: 0.6, rack: 1.05, potions: 1.1, vaultchest: 0.85,
-  cage: 1.1, sarcophagus: 0.8, crate: 0.7,
+  cage: 1.1, sarcophagus: 0.8, crate: 0.7, pantry: 1.1,
+  hammock: 1.2, shaft: 1.45, candlestand: 1.1, winerack: 1.2, clock: 1.2, ladder: 1.35, awning: 1.4, stall: 0.55,
   bed: 0.85, bookshelf: 1.2, weaponrack: 1.3, barrels: 0.7, crates: 0.6, hearth: 1.05, furnace: 1.1,
   cauldron: 0.6, prepbench: 1.1, sacks: 0.8, statue: 0.8, banner: 1.46, candles: 0.9, brazier: 0.8,
   urn: 1.0, cellbars: 1.4, chain: 1.42 };
@@ -62,6 +67,10 @@ function palette(theme) {
   };
 }
 
+// body, lid, trim per chest grade
+const CHEST_LOOK = [[0x6a4422, 0x8a5a2c, 0xc9a23a], [0x5a4030, 0x6a4a34, 0x5a5e68], [0x2a3a5c, 0x34486e, 0xc8d0e0],
+                    [0x4a2a6a, 0x5a3480, 0xe0b040], [0xc89a28, 0xd8aa38, 0xfff0a0]];
+
 const S = {};   // style cache, built once
 function styles() {
   if (S.ready) return S;
@@ -101,12 +110,13 @@ function drawProp(b, p, theme, bones) {
     case 'chest': case 'vaultchest': {
       const vault = p.kind === 'vaultchest';
       const s = vault ? 1.18 : 1;
-      const body = vault ? rgb(0x3a3a4a) : rgb(0x6a4422);
-      const lidc = vault ? rgb(0x4a4a5c) : rgb(0x8a5a2c);
+      // five grades (CHEST_NAMES): wood, iron-bound, silver, purple and gold, golden
+      const [bodyHex, lidHex, trimHex] = vault ? [0x3a3a4a, 0x4a4a5c, 0xc9a23a] : CHEST_LOOK[p.tier | 0] || CHEST_LOOK[0];
+      const body = rgb(bodyHex), lidc = rgb(lidHex), trim = rgb(trimHex);
       b.box(1.0 * s, 0.5 * s, 0.65 * s, st.plank, body, 0, 0.25 * s, 0);
-      b.box(0.12 * s, 0.62 * s, 0.7 * s, st.gold, P.gold, -0.3 * s, 0.3 * s, 0);
-      b.box(0.12 * s, 0.62 * s, 0.7 * s, st.gold, P.gold, 0.3 * s, 0.3 * s, 0);
-      b.box(0.14, 0.14, 0.05, st.gold, P.gold, 0, 0.5 * s, 0.34 * s);
+      b.box(0.12 * s, 0.62 * s, 0.7 * s, st.gold, trim, -0.3 * s, 0.3 * s, 0);
+      b.box(0.12 * s, 0.62 * s, 0.7 * s, st.gold, trim, 0.3 * s, 0.3 * s, 0);
+      b.box(0.14, 0.14, 0.05, st.gold, trim, 0, 0.5 * s, 0.34 * s);
       if (p.holdsKey) b.box(0.06, 0.06, 0.06, st.flameHot, rgb(0xffe060), 0, 0.5 * s + 0.13, 0.34 * s);
       // the lid gets its own bone so it can swing open without a new draw call
       bone = bones.alloc(pos.x, 0, pos.z, yaw, { hinge: [0, 0.5 * s, -0.325 * s], max: -1.2 });
@@ -166,6 +176,21 @@ function drawProp(b, p, theme, bones) {
       }
       break;
     }
+    case 'pantry': {
+      // food shelf: bread, cheese, apples and hanging sausages
+      b.box(1.7, 1.7, 0.45, st.plank, P.wood, 0, 0.85, -0.15);
+      for (let row = 0; row < 3; row++) {
+        b.box(1.6, 0.05, 0.5, st.plank, rgb(0x2a1c10), 0, 0.35 + row * 0.5, -0.1);
+        for (let i = 0; i < 5; i++) {
+          const pick = Math.floor(rng() * 4), x = -0.6 + i * 0.3, y = 0.46 + row * 0.5;
+          if (pick === 0) b.ell(0.27, 0.14, 0.17, st.cloth, rgb(0xc79a58), x, y, 0.1, (rng() - 0.5) * 0.4);
+          else if (pick === 1) b.cyl(0.1, 0.1, 0.12, 10, st.clay, rgb(0xf0d060), x, y, 0.1);
+          else if (pick === 2) b.ell(0.15, 0.15, 0.15, st.clay, rgb(0xc8493a), x, y + 0.02, 0.1);
+          else b.cyl(0.03, 0.03, 0.22, 6, st.leather, rgb(0x8a4030), x, y + 0.05, 0.12);
+        }
+      }
+      break;
+    }
     case 'anvil': {
       b.box(0.55, 0.45, 0.55, st.plank, rgb(0x3a2a18), 0, 0.22, 0);          // stump
       b.box(0.85, 0.16, 0.38, st.iron, rgb(0x33333a), 0, 0.52, 0);           // face
@@ -220,18 +245,31 @@ function drawDoor(b, dr, theme, bones) {
   const dh = WALL_H - 0.1;
   const x = (dr.x + 0.5) * TILE, z = (dr.y + 0.5) * TILE;
   const yaw = dr.axis === 'x' ? Math.PI / 2 : 0;
-  const bone = bones.alloc(x, 0, z, yaw, { slide: [0, 1, 0], max: WALL_H });
+  const look = DOOR_STYLES[dr.style];              // 'plank' (and anything unknown) is drawn here
+  const ctx = { st, P, rng, dh };
+  const bone = bones.alloc(x, 0, z, yaw, look ? { pose: look.pose } : { slide: [0, 1, 0], max: WALL_H });
+  const extra = [];
   b.push(x, 0, z, yaw);
+  if (look && look.fixed) look.fixed(b, ctx);
   b.bone_(bone);
-  for (let i = 0; i < 5; i++)
-    b.box(0.6, dh, 0.3, st.plank, rgb(0x5a3c20, 0.85 + rng() * 0.3), -1.2 + i * 0.6, dh / 2, 0);
-  for (const y of [0.5, 1.4, 2.3, dh - 0.3]) b.box(3.0, 0.14, 0.34, st.iron, P.iron, 0, y, 0);
-  b.box(0.4, 0.5, 0.12, st.gold, P.gold, 0, 1.3, 0.2);
-  b.box(0.07, 0.14, 0.1, st.flat, rgb(0x120c08), 0, 1.3, 0.28);
-  b.ring(0.16, 0.03, 10, 5, st.iron, P.iron, 0.9, 1.1, 0.22, false);
+  if (look) look.build(b, ctx);
+  else {
+    for (let i = 0; i < 5; i++)
+      b.box(0.6, dh, 0.3, st.plank, rgb(0x5a3c20, 0.85 + rng() * 0.3), -1.2 + i * 0.6, dh / 2, 0);
+    for (const y of [0.5, 1.4, 2.3, dh - 0.3]) b.box(3.0, 0.14, 0.34, st.iron, P.iron, 0, y, 0);
+    b.box(0.4, 0.5, 0.12, st.gold, P.gold, 0, 1.3, 0.2);
+    b.box(0.07, 0.14, 0.1, st.flat, rgb(0x120c08), 0, 1.3, 0.28);
+    b.ring(0.16, 0.03, 10, 5, st.iron, P.iron, 0.9, 1.1, 0.22, false);
+  }
+  for (const part of (look && look.extra) || []) {
+    const n = bones.alloc(x, 0, z, yaw, { pose: part.pose });
+    extra.push(n);
+    b.bone_(n);
+    part.build(b, ctx);
+  }
   b.bone_(0);
   b.pop();
-  return { x, z, bone };
+  return { x, z, bone, extra };
 }
 
 // ---------------------------------------------------------------------------
@@ -256,7 +294,9 @@ function drawDecor(b, d, theme, emitters) {
     flame(x, y + h + 0.07 * s, z, 0.75 * s);
   };
 
-  switch (d.kind) {
+  const themed = THEME_DECOR[d.kind];
+  if (themed) themed(b, d, { st, P, rng, top: WALL_H / sc, candle });
+  else switch (d.kind) {
     case 'bed':
       b.box(2.0, 0.35, 1.1, st.plank, P.wood, 0, 0.18, 0);
       b.box(1.9, 0.16, 1.0, st.straw, P.straw, 0, 0.43, 0);
@@ -540,7 +580,12 @@ function drawDecor(b, d, theme, emitters) {
     case 'altar':
       b.box(1.5, 0.85, 0.8, st.stone, P.stone, 0, 0.43, 0);
       b.box(1.7, 0.1, 0.95, st.slab, P.dstone, 0, 0.9, 0);
-      b.box(0.5, 0.02, 0.95, st.cloth, rgb(0x8a2a2a), 0, 0.96, 0);
+      b.box(0.5, 0.02, 0.95, st.cloth, rgb(d.shrine ? 0x5a2a8a : 0x8a2a2a), 0, 0.96, 0);
+      if (d.shrine) {   // the altar that strikes a bargain: a floating violet orb in two rings
+        b.ell(0.17, 0.17, 0.17, st.flameWarm, rgb(0xc8a0ff), 0, 1.5, 0);
+        b.ring(0.24, 0.012, 16, 4, st.flameWarm, rgb(0xc8a0ff), 0, 1.5, 0);
+        b.ring(0.3, 0.008, 18, 4, st.flameWarm, rgb(0x8a5ae8), 0, 1.5, 0);
+      }
       for (const x of [-0.6, 0.6]) candle(x, 0.97, 0, 0.3);
       b.cyl(0.07, 0.05, 0.18, 8, st.gold, P.gold, 0, 1.05, 0.1);
       b.box(0.18, 0.3, 0.18, st.gold, P.gold, 0, 1.12, -0.2);

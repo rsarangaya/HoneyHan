@@ -387,7 +387,7 @@ function openDoor(o) {
   Sfx.play('door');
   floor.tiles[o.p.y * floor.w + o.p.x] = T_FLOOR;
   o.p.opened = true;
-  world.bones.open(o.bone, 0.6);
+  for (const n of [o.bone, ...(o.extra || [])]) world.bones.open(n, 0.6);
 }
 
 // ---------------------------------------------------------------------------

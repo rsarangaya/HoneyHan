@@ -2,10 +2,9 @@
 
 Last updated: 2026-12-10
 
-**Where it stands:** the engine is sound and the port is roughly two-thirds done.
-Phases 1–5 and 5b are complete; the game runs a full 21-floor run with no errors.
-What remains is mostly mechanical: prop/decor geometry, UI wiring for four
-already-ported systems, and co-op.
+**Where it stands:** the engine is sound. Phases 1–6 and 5b are complete. What
+remains is mostly wiring: ported systems with no UI or input, the theme stealth
+mechanics, and co-op.
 
 See [PLANS.md](PLANS.md) for the plan and [PORT-PLAN.md](PORT-PLAN.md) for the
 system-by-system analysis.
@@ -31,7 +30,9 @@ Each of these was actually run and the result observed.
   `index.html`. All 35 script tags parse.
 - **Full run.** 21 floors, seed 11, 420 simulated frames, **0 errors**. Depth
   1.0 → 9.5, themes cellar → jungle → chapel → library → final.
-- **Render budget held.** 6–16 draw calls, 15k–52k triangles per floor.
+- **Render budget held.** At most 16 world draw calls and 77k triangles (152k
+  vertices) per floor, over every floor of all 7 themes and the final arena
+  (measured with Phase 6 dressing in, seed 11 derived).
   `programs: 2`, including boss fights with telegraphs live on all 5 stages.
 - **No leak.** Textures sit at 5 across 8 floor restarts, 3 boss floors and a resize.
   Stair travel adds one light map per cached floor (seen up to 14) and trimming old
@@ -64,7 +65,16 @@ Each of these was actually run and the result observed.
   bosses viewed (static, on the ground). Scripts: `tools/bossmodel_realpage_test.js`
   and `tools/bossmodel_realpage_test2.js`.
 
+- **Phase 6 dressing.** Every decor kind the generator emits on those floors has a
+  recipe; the 43 new kinds, the pantry and all 8 door styles build with no NaN; 38
+  doors opened in real floors, `window.__errs` empty, `programs: 2`. Looked at in a
+  test room: most kinds and all door styles, closed and part-open.
+
 ## Not verified
+
+- **Dressing in play.** Not walked through by a person: collision with the newly
+  solid furniture, how it reads under real floor lighting, and some small or hanging
+  kinds (lantern, festoon, vines, stalactites, icicles, keg detail) up close.
 
 - **Real play-through.** The preview pane gives no pointer lock, so mouse-look play
   has never been tested. This is the biggest gap — everything above is simulated
@@ -87,7 +97,9 @@ Each of these was actually run and the result observed.
 
 | Gap | Detail |
 |---|---|
-| **Props and decor** | ~900 lines not yet ported: 60 decor kinds, 8 door styles. |
+| **Theme mechanics** | `main.js` runs none of them: water, moonlight/shade, brush, ice, crowd, bells, runes, library moving shelves. Their floor art is drawn (moving shelves excepted). |
+| **Dressing left out** | Chest padlock and trap-wire tells (locks and traps are not wired), the rune circle's pulse and mist, the final arena's open sky, light-shaft beams. |
+| **See-through effects** | One opaque material, so water, ice, ice door, moonlight and shade are solid shapes. |
 | **XP and levelling** | `prog` and `PD` exist and `derive()` runs, but `addXp` is never called from `main.js` and there is no level-up UI. |
 | **Hunger** | `hunger.js` is loaded and referenced only by `loot.js`. Never ticked — 0 references in `main.js`. |
 | **Wands** | Loaded; `castWand` is called only from inside `wands.js`. Not bound to input. |
@@ -146,6 +158,4 @@ mismatch, and statuses that were ported but never attached to anything.
 
 ## Next step
 
-Phase 6 (props and decor). The two open items before it are fixed: `Batch.cyl` (and
-the flat `Batch.ring`, which had the same inside-out winding) and the third shader
-program.
+Phase 7 (quests, wands, shop, progression). Phase 6 is done.

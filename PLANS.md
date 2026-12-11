@@ -78,15 +78,17 @@ all features are ported properly" and are **settled** — revisit only with a re
   Open: Lich fade and tagY/iconY/shadow/flyShadow not ported, giant and dragon may
   need a visual pass. See STATUS.md.
 
+- **Phase 6 — props and decor geometry.** The theme dressing and 7 door styles in
+  `js/model/decor_themes.js`, plus the pantry, chest grades and shrine altar in
+  `props.js`. `Batch` gained `ell`, `disc` and `lathe`; doors can move by any pose.
+  Left out: see STATUS.md "Known gaps".
+
 ### In progress
 
-- Nothing is in progress. The `Batch.cyl` winding and third-program follow-ups are
-  fixed; Phase 6 is next.
+- Nothing is in progress. Phase 7 is next.
 
 ### Remaining
 
-- **Phase 6 — props and decor geometry.** ~900 lines: 60 decor kinds and 8 door
-  styles, rebuilt as batched geometry. Mechanical; delegate.
 - **Phase 7 — quests, wands, shop, progression.** All four are loaded but unwired:
   no XP is awarded, there is no level-up UI, hunger never ticks, wands are not bound
   to input, and the shop never opens. Also refresh the stale codex in `screens.js`
