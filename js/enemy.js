@@ -45,7 +45,8 @@ const pickZone = (w, rng) => {
 };
 
 const wallAt = (floor, tx, ty) => tx < 0 || ty < 0 || tx >= floor.w || ty >= floor.h
-  || floor.tiles[ty * floor.w + tx] === T_WALL || floor.tiles[ty * floor.w + tx] === T_DOOR;
+  || floor.tiles[ty * floor.w + tx] === T_WALL || floor.tiles[ty * floor.w + tx] === T_DOOR
+  || floor.tiles[ty * floor.w + tx] === T_SAFEDOOR;
 
 function hasLOS(floor, x0, z0, x1, z1) {
   const d = Math.hypot(x1 - x0, z1 - z0), n = Math.ceil(d / 0.4);
@@ -136,7 +137,7 @@ class Squad {
     // and shamans keep their own distance and would otherwise soak up the two
     // attack tokens standing at the back doing nothing, which stalls the
     // whole engagement.
-    const live = enemies.filter(e => !e.dead && e.state === 'alert' && !e.T.ranged);
+    const live = enemies.filter(e => !e.dead && e.state === 'alert' && !e.T.ranged && !e.T.fleer && !(e.rageT > 0) && !e.foe);
     live.sort((a, b) => ((a.x - px) ** 2 + (a.z - pz) ** 2) - ((b.x - px) ** 2 + (b.z - pz) ** 2));
     this.engaged = live.slice(0, TUNE.maxEngaged);
     // flank slots spread evenly round the player, kept stable per guard
@@ -240,6 +241,12 @@ class Enemy {
     this.winding = false; this.windT = 0; this.zone = 'body';
     this.dead = false; this.deadT = 0; this.looted = false;
 
+    // wands, quests and the thief (js/game/actors.js)
+    this.spec = spec; this.sleepT = 0; this.rageT = 0; this.rageFrom = null; this.rageTarget = null;
+    this.foe = null; this.isAlly = this.type === 'ally'; this.noMarker = !!spec.npc || this.isAlly;
+    this.carry = spec.carry || null; this.name = spec.mini ? spec.mini.name : null;
+    this.loot = 0; this.fleeT = 0; this.fleeTo = null;
+
     this.build(stage, theme);
   }
 
@@ -253,7 +260,7 @@ class Enemy {
     // otherwise the seed picks from the goblin range, so no two guards in a
     // room are quite the same green.
     const T = this.T;
-    const skinHex = T.skin || T.fur || pal([0x5f8a3c, 0x6a9244, 0x557a3a, 0x7b8f40, 0x4e7a38]);
+    const skinHex = this.spec.skin || T.skin || T.fur || pal([0x5f8a3c, 0x6a9244, 0x557a3a, 0x7b8f40, 0x4e7a38]);
     const skin = rgb(skinHex), dark = rgb(skinHex, 0.62);
     const clothHex = pal([0x6a3f2a, 0x5a3a46, 0x3a4a5a, 0x5a5230]);
     const cloth = rgb(clothHex), leather = rgb(0x3a2616), metal = rgb(0x8a8e96);
@@ -430,10 +437,12 @@ class Enemy {
 
     // --- bone 7: the awareness marker, a small lozenge above the head that
     // the CPU turns to face the camera. No sprite material, no extra program.
-    b.bone_(7);
-    b.box(0.16, 0.42, 0.04, surf('flat', 1.0), rgb(0xffd23a), 0, 2.3, 0);
-    b.box(0.16, 0.12, 0.04, surf('flat', 1.0), rgb(0xffd23a), 0, 2.02, 0);
-    b.bone_(0);
+    if (!this.noMarker) {
+      b.bone_(7);
+      b.box(0.16, 0.42, 0.04, surf('flat', 1.0), rgb(0xffd23a), 0, 2.3, 0);
+      b.box(0.16, 0.12, 0.04, surf('flat', 1.0), rgb(0xffd23a), 0, 2.02, 0);
+      b.bone_(0);
+    }
 
     return this.finishMesh(b, stage);
   }
@@ -474,6 +483,7 @@ class Enemy {
     if (player.crouching) range *= 0.78;
     if (player.sprinting) range *= 1.2;
     range *= 1 + this.squad.alarm * 0.3;
+    range *= player.senseMul || 1;
 
     // Smell ignores both the cone and the dark. A wolf that cannot see you at
     // all still knows roughly where you are, which is what makes the handler
@@ -502,7 +512,7 @@ class Enemy {
       let gain = 0.45 + 1.7 * near * (0.45 + 0.55 * focus);
       if (close) gain = Math.max(gain, 2.2);
       gain *= player.stealthMul < 1 ? 0.55 : 1;
-      gain *= 1 + this.jumpy * 0.6;
+      gain *= (1 + this.jumpy * 0.6) * (player.senseMul || 1);
       this.aware = Math.min(1, this.aware + gain * dt);
       this.belief = { x: player.x, z: player.z };
       this.confidence = 1; this.lostT = 0;
@@ -515,7 +525,7 @@ class Enemy {
   }
 
   hear(x, z, strength) {
-    if (this.dead || this.dormant) return;
+    if (this.dead || this.dormant || this.sleepT > 0) return;
     this.belief = { x, z };
     // Sharp ears make a faint sound a real one; dull ears let you get away
     // with a clumsy step. Capped at 1 so a keen-eared type cannot be startled
@@ -643,7 +653,8 @@ class Enemy {
   lookAround(dt) { this.lookT += dt; this.yaw += Math.cos(this.lookT * 2.0) * 1.5 * dt; }
 
   hurt(dmg, player) {
-    this.hp -= dmg; this.hitT = 0.16;
+    if (this.foe && player && !player.T) this.foe = null;   // you hit it: it turns back to you
+    this.hp -= dmg; this.hitT = 0.16; this.sleepT = 0;
     if (this.hp <= 0) { this.dead = true; this.winding = false; return true; }
     // Most things flinch and lose the swing they were building. A boss, a
     // brute or a bouncer does not: you cannot stunlock them, which is what
@@ -671,6 +682,19 @@ class Enemy {
       if (this.hp <= 0) { this.dead = true; this.winding = false; if (this.onDot) this.onDot(this); this.sync(dt); return null; }
     }
     if (this.st.has('stun') || this.st.has('freeze')) { this.winding = false; this.stun = Math.max(this.stun, dt); }
+
+    if (this.sleepT > 0) { this.sleepT -= dt; this.aware = 0; this.seen = false; this.sync(dt); return null; }
+    if (this.foe && (this.foe.dead || this.foe.floor !== this.floor)) this.foe = null;
+    if (this.rageT > 0 || this.foe) {
+      if (this.stun > 0) { this.stun -= dt; this.sync(dt); return null; }
+      return this.rageT > 0 ? this.updateRage(dt, noise) : this.fightOther(this.foe, dt, noise);
+    }
+    if (this.fleeT > 0 && this.stun <= 0) {             // a thief running off with your gold
+      this.fleeT -= dt;
+      if (this.fleeTo) this.goTo(this.fleeTo.x, this.fleeTo.z, 6.2, dt);
+      if (this.fleeT <= 0) { this.aware = 0; this.belief = null; this.set('patrol'); }
+      this.sync(dt); return null;
+    }
 
     if (this.boss && this.dormant) {
       const d = Math.hypot(player.x - this.x, player.z - this.z);
@@ -710,7 +734,7 @@ class Enemy {
     let attack = null;
     if (this.state !== 'alert' && this.aware >= 1) {
       this.set('alert');
-      this.squad.call(this, player.x, player.z, f, enemies, true);
+      if (!this.T.fleer) this.squad.call(this, player.x, player.z, f, enemies, true);
       this.shouted = true;
     }
     if (this.state !== 'alert') this.shouted = false;
@@ -758,6 +782,7 @@ class Enemy {
         break;
       }
       case 'alert': {
+        if (this.T.fleer) { this.updateFleer(dt, player); break; }
         // A boss hands the whole state off to its move list. It still had its
         // senses run above, so it sees and hears exactly as a guard does; what
         // changes is that it picks a named move out of its definition instead
@@ -967,9 +992,13 @@ class Enemy {
     // hit flash rides on the tint of every body bone, no material swap
     const f = this.hitT > 0 ? 1 : 0;
     const nb = this.rig === 'boss' ? this.body.nb : 7;   // a boss body uses slots past 7 (7 stays the marker)
-    for (let i = 0; i < nb; i++) if (i !== 7) this.tints[i].set(1, f ? 0.55 : 1, f ? 0.45 : 1, f * 0.35);
+    const s = dead ? null : STATUS_TINT.find(t => this.st.has(t[0]));   // frozen, burning and the rest show on the body
+    const [tr, tg, tb] = s ? s[1] : [1, 1, 1];
+    for (let i = 0; i < nb; i++) if (i !== 7) this.tints[i].set(tr, f ? tg * 0.55 : tg, f ? tb * 0.45 : tb, f * 0.35);
   }
 }
 
+const STATUS_TINT = [['stuck', [1.5, 1.5, 1.4]], ['freeze', [0.5, 0.9, 1.7]], ['stun', [1.4, 1.35, 0.5]], ['burn', [1.7, 0.7, 0.3]],
+                     ['cripple', [1.35, 0.85, 0.5]], ['bleed', [1.3, 0.6, 0.6]], ['slow', [0.65, 0.8, 1.35]]];
 const collider = { radius: 0.42, props: [] };
 const NO_ONE = [];     // shared empty list, so the default costs no allocation

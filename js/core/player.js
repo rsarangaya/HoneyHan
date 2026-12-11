@@ -21,6 +21,8 @@ class Player {
     this.noiseBonus = 0;
     this.stealthMul = 1;
     this.acc = 0;
+    this.noiseMul = 1; this.crouchNoise = 1; this.senseMul = 1;   // from stats and skills (main.js)
+    this.dashS = { t: 0, vx: 0, vz: 0 };
 
     this.bob = 0; this.bobAmt = 0;
     this.lean = 0; this.leanWant = 0;
@@ -124,6 +126,14 @@ class Player {
     this.vx += (wx - this.vx) * a;
     this.vz += (wz - this.vz) * a;
 
+    if (this.dashS.t > 0) {              // a dash: fixed velocity, stopped by walls and solid props
+      this.dashS.t -= STEP;
+      const dx = this.x + this.dashS.vx * STEP, dz = this.z + this.dashS.vz * STEP;
+      if (!this.blocked(floor, dx, this.z)) this.x = dx;
+      if (!this.blocked(floor, this.x, dz)) this.z = dz;
+      this.vx = this.vz = 0;
+      return;
+    }
     const nx = this.x + this.vx * STEP;
     if (!Player.wallHit(floor, nx, this.z, this.radius)) this.x = nx; else this.vx = 0;
     const nz = this.z + this.vz * STEP;
@@ -134,11 +144,23 @@ class Player {
     this.eye += (targetEye - this.eye) * (1 - Math.exp(-12 * STEP));
   }
 
+  // Along the movement keys, or straight ahead when standing still.
+  startDash(dist, time) {
+    const k = this.keys;
+    let fx = (k[KEYS.forward] ? 1 : 0) - (k[KEYS.back] ? 1 : 0), sx = (k[KEYS.right] ? 1 : 0) - (k[KEYS.left] ? 1 : 0);
+    if (!fx && !sx) fx = 1;
+    const len = Math.hypot(fx, sx), sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
+    fx /= len; sx /= len;
+    this.dashS.t = time;
+    this.dashS.vx = (-sin * fx + cos * sx) * dist / time;
+    this.dashS.vz = (-cos * fx - sin * sx) * dist / time;
+  }
+
   // Metres of noise the player's movement is currently making.
   get noiseRadius() {
     if (Math.hypot(this.vx, this.vz) < 0.6 * this.speedMul) return 0;
     const base = this.crouching ? 1.5 : this.sprinting ? 13 : 6;
-    return base + this.noiseBonus * (this.crouching ? 0.3 : 1);
+    return (base + this.noiseBonus * (this.crouching ? 0.3 : 1)) * this.noiseMul * (this.crouching ? this.crouchNoise : 1);
   }
 
   // How easy the player is to pick out: standing in a torch pool is worse than

@@ -198,7 +198,7 @@ function buildWorld(stage, floor, theme) {
   for (const d of floor.decor) {
     const b = chunkOf(clamp(d.x, 0, w - 1), clamp(d.y, 0, h - 1));
     const r = drawDecor(b, d, theme, emitters);
-    decorObjs.push({ kind: d.kind, x: r.x, z: r.z, r: r.r });
+    decorObjs.push({ kind: d.kind, x: r.x, z: r.z, r: r.r, src: d });
   }
   const doorObjs = [];
   for (const dr of floor.doors) {
@@ -206,6 +206,17 @@ function buildWorld(stage, floor, theme) {
     const r = drawDoor(b, dr, theme, bones);
     doorObjs.push({ p: { kind: 'door', opened: false, x: dr.x, y: dr.y, lock: dr.lock, room: dr.room, keyLabel: dr.keyLabel },
                     x: r.x, z: r.z, r: 0, bone: r.bone, extra: r.extra });
+  }
+  // The rock that closes the safe room behind a boss: a slab on its own bone,
+  // which sinks into the floor when the boss dies (openSafeDoor).
+  let safeBone = 0;
+  if (floor.safe) {
+    const d = floor.safe.door, x = (d.x + 0.5) * TILE, z = (d.y + 0.5) * TILE, b = chunkOf(d.x, d.y);
+    safeBone = bones.alloc(x, 0, z, 0, { slide: [0, -1, 0], max: WALL_H + 0.05 });
+    b.bone_(safeBone);
+    b.box(TILE, WALL_H, TILE * 0.5, st.rock, rgb(theme.wall, 0.85), x, WALL_H / 2, z);
+    b.box(TILE * 0.7, 0.18, TILE * 0.56, st.slab, rgb(theme.trim, 0.5), x, 2.2, z);
+    b.bone_(0);
   }
   for (const t of floor.torches) drawTorch(chunkOf(t.x, t.y), t, theme, emitters, !!floor.boss);
 
@@ -235,7 +246,7 @@ function buildWorld(stage, floor, theme) {
 
   return {
     group, material, bones, emitters, lightMap: lm,
-    propObjs, decorObjs, doorObjs, blockers, solids, stairBox,
+    propObjs, decorObjs, doorObjs, blockers, solids, stairBox, safeBone, npcs: [],
     stats: { verts, tris, draws: group.children.length },
   };
 }
@@ -264,6 +275,10 @@ function buildViewModel(stage, id, tier) {
     b.box(0.21, 0.21, 0.21, bright, steel, 0, 0.73, 0);
     for (const [ax, az] of [[1, 0], [-1, 0], [0, 1], [0, -1]])
       b.box(0.08, 0.08, 0.08, st.steel, rgb(0x8a8e96), ax * 0.13, 0.73, az * 0.13, 0.78);
+  } else if (id === 'spear') {
+    b.box(0.05, 1.25, 0.05, st.plank, rgb(0x9a6a4a), 0, 0.4, 0);
+    b.box(0.11, 0.2, 0.05, bright, steel, 0, 1.12, 0);
+    b.box(0.06, 0.1, 0.04, bright, steel, 0, 1.27, 0);
   } else {
     b.box(0.042, 0.95, 0.042, st.plank, wood, 0, 0.35, 0);
     b.box(0.012, 0.95, 0.012, st.cloth, rgb(0xddd8c0), 0.055, 0.35, 0);

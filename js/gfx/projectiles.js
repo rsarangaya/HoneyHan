@@ -16,7 +16,7 @@
 //  which costs nothing and avoids rebuilding the index buffer every frame.
 // ============================================================================
 
-const PROJ_POOL = 24;
+const PROJ_POOL = 40;       // live shots plus the arrows lying about to be picked up
 
 // How each kind is drawn. `glow` is emission: an arrow is a stick of wood and
 // lights nothing, while a hex is its own small lamp and reads in a dark
@@ -29,6 +29,10 @@ const PROJ_KINDS = {
   fire:  { len: 0.30, r: 0.14,  head: 0xff9a44, shaft: 0xff5a20, fletch: 0xffd090, glow: 1.0,  grav: 0 },
   frost: { len: 0.30, r: 0.12,  head: 0x9fe4ff, shaft: 0x4cc3e8, fletch: 0xdff4ff, glow: 0.85, grav: 0 },
   spore: { len: 0.26, r: 0.15,  head: 0x9ad06a, shaft: 0x6a9a4a, fletch: 0xc8e8a0, glow: 0.55, grav: 1.2 },
+  lightning: { len: 0.30, r: 0.11, head: 0xffe84a, shaft: 0xfff4a0, fletch: 0xffffff, glow: 1.0, grav: 0 },
+  force: { len: 0.30, r: 0.17,  head: 0xc58aff, shaft: 0x8a4ad8, fletch: 0xe0c0ff, glow: 0.9,  grav: 0 },
+  sleep: { len: 0.30, r: 0.13,  head: 0x8a9aff, shaft: 0x4a5ad8, fletch: 0xc0c8ff, glow: 0.8,  grav: 0 },
+  bust:  { len: 0.30, r: 0.15,  head: 0xf4f4ee, shaft: 0xd8d8d0, fletch: 0xffffff, glow: 0.6,  grav: 0 },
 };
 const PROJ_ORDER = Object.keys(PROJ_KINDS);
 

@@ -87,6 +87,7 @@ function buildBossFx(stage) {
   const flames = [];
   for (let i = 0; i < FX_FLAMES; i++) flames.push({ i: FX_SLOTS + i, live: false, t: 0, dur: 0, x: 0, z: 0, r: 0 });
 
+  let ring = null;
   const C = new THREE.Color();
   function paint(slot, hex, fill) {
     C.setHex(hex);
@@ -168,6 +169,9 @@ function buildBossFx(stage) {
       paint(f.i, 0xff8a30, 1);
       return f;
     },
+    // One expanding disc on its own slot: a shout, a slam, a cloud of gas.
+    ping(x, z, r, hex, dur = 0.7) { ring = { x, z, r, hex, dur, t: 0 }; slots[FX_SLOTS - 1].live = true; },
+
     flames,
     clearFlames() { for (const f of flames) if (f.live) { f.live = false; collapse(f.i); } },
 
@@ -175,6 +179,12 @@ function buildBossFx(stage) {
     // fade is in colour rather than size, so the patch stays the same hazard
     // it looks like right up to the moment it stops being one.
     update(dt) {
+      if (ring) {
+        ring.t += dt;
+        const s = slots[FX_SLOTS - 1], k = ring.t / ring.dur;
+        if (k >= 1) { ring = null; s.live = false; collapse(s.i); }
+        else { shape(s.i, ring.x, ring.z, 0, 0, ring.r * (1 - (1 - k) * (1 - k)) + 0.1, Math.PI); paint(s.i, ring.hex, 0.5 * (1 - k)); }
+      }
       for (const f of flames) {
         if (!f.live) continue;
         f.t += dt;
@@ -184,7 +194,7 @@ function buildBossFx(stage) {
       }
     },
 
-    clear() { this.hideAll(); this.clearFlames(); },
+    clear() { ring = null; this.hideAll(); this.clearFlames(); },
     dispose() { stage.scene.remove(mesh); geo.dispose(); mat.dispose(); },
   };
 }

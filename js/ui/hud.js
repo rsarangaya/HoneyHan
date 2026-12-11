@@ -179,22 +179,30 @@ const HUD = (() => {
     el('stamFill').style.width = (stamina / STAMINA_MAX * 100) + '%';
     el('stamFill').style.background = canSprint ? 'var(--stam)' : '#b4452e';
 
+    el('foodFill').style.width = hunger.v + '%';
+    el('foodFill').style.background = hunger.stage === 'fed' ? '#d9a441' : hunger.stage === 'hungry' ? '#d9762f' : '#c8402e';
+
     el('boss').style.display = boss && !boss.dormant && !boss.dead ? 'block' : 'none';
     if (boss) el('bossFill').style.width = Math.max(0, boss.hp / boss.maxHp * 100) + '%';
     el('alarm').style.opacity = squad ? Math.min(1, squad.alarm * 1.4) : 0;
 
     const slots = inv.quick.map((_, i) => {
       const it = inv.quickItem(i);
-      const name = !it ? '' : it.type === 'potion' ? `${itemName(it)} ×${it.n}` : itemName(it);
+      const name = !it ? '' : it.type === 'wand' || it.type === 'rage' ? `${itemName(it)} (${it.charges})` : it.n > 1 ? `${itemName(it)} ×${it.n}` : itemName(it);
       const c = it ? itemColor(it) : '#ffffff44';
       return `<div class="slot" style="box-shadow:inset 0 0 0 1px ${c}55"><u>${i + 1}</u><span style="color:${c}">${name || '—'}</span></div>`;
     }).join('');
     const w = inv.equip.weapon;
     const arm = ['head', 'body', 'legs'].map(z => Math.round(inv.armorRed(z) * 100)).join('/');
     const buffs = Object.entries(inv.buffs).map(([k, t]) => `${k} ${Math.ceil(t)}s`).join(' · ');
+    const status = Object.keys(STATUS).filter(k => pst.has(k)).map(k => STATUS[k].name).join(', ');
     const line = `<b style="color:${itemColor(w)}">${itemName(w)}</b>${inv.swapT > 0 ? ' <i>(swapping)</i>' : ''}`
       + ` &nbsp;·&nbsp; armour ${arm}% &nbsp;·&nbsp; stones ${inv.stones}`
       + ` &nbsp;·&nbsp; gold ${inv.gold} &nbsp;·&nbsp; pack ${inv.pack.length}/${PACK_MAX}`
+      + (inv.equip.weapon.base === 'bow' ? ` &nbsp;·&nbsp; arrows ${inv.arrows}` : '')
+      + (inv.equip.weapon.base === 'spear' ? ` &nbsp;·&nbsp; ${inv.equip.weapon.charges > 0 ? inv.equip.weapon.charges + ' kills left' : 'limp'}` : '')
+      + `<br>level ${prog.level}${prog.pts || prog.skp ? ` <b style="color:#7fffd4">(points to spend: ${keyName(KEYS.inventory)})</b>` : ''} &nbsp;·&nbsp; dash ${'●'.repeat(cb.dash.n)}${'○'.repeat(Math.max(0, PD.dashMax - cb.dash.n))}`
+      + (status ? ` &nbsp;·&nbsp; <span style="color:#ff9a7a">${status}</span>` : '')
       + (buffs ? `<br><span style="color:#9fd4a8">${buffs}</span>` : '');
     const key = slots + line + inv.hp;
     if (key === hudKey) return;

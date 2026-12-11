@@ -58,12 +58,7 @@ const squad = new Squad();
 // the hot path reads a number instead of walking the skill tree every frame.
 const prog = new Progress();
 const PD = derive(prog, TUNE, {});
-const rederive = () => {
-  derive(prog, TUNE, PD);
-  inv.maxHp = 100 + prog.stat.vig * TUNE.lvVigorHp;
-  STAMINA_MAX = PD.stamMax;            // combat.js keeps this as a let for exactly this reason
-};
-rederive();
+STAMINA_MAX = PD.stamMax;              // combat.js keeps this as a let for exactly this reason
 
 // The gameplay RNG for the floor you are on: guard zones, weapon procs,
 // respawn timing, which move a boss picks. Separate from the generator's own
@@ -78,13 +73,19 @@ const BOSS_WALL_H = 10;
 // ---------------------------------------------------------------------------
 //  Combat state
 // ---------------------------------------------------------------------------
-const cb = { stamina: STAMINA_MAX, delay: 0, atk: null, press: false, want: false, block: false, blockT: 0, canSprint: true };
+const cb = { stamina: STAMINA_MAX, delay: 0, atk: null, press: false, want: false, block: false, blockT: 0, canSprint: true,
+             draw: null, eat: null, zap: null, bashCd: 0, rageCd: 0, limpMsg: 0, exhT: 0, dashReq: false, dashCd: 0, iframe: 0,
+             dash: { n: PD.dashMax, t: 0 } };
+let inSafe = false;               // inside the opened safe room: nothing hurts, nothing drains
 let pulse = 0;
 const loud = r => { pulse = Math.max(pulse, r); };
 const pending = [], rings = [], stonesInFlight = [];
-const spend = n => { cb.stamina = Math.max(0, cb.stamina - n); cb.delay = TUNE.staminaDelay; };
+const spend = n => { cb.stamina = Math.max(0, cb.stamina - n); cb.delay = PD.stamDelay; };
 const wstats = () => weaponStats(inv.equip.weapon);
 const dev = { on: false };
+let projectiles = null;           // everything in flight: built on first use (js/game/arms.js)
+const shots = [];
+const prisonerRuns = {};          // the prisoner you freed, remembered per stage
 
 // ---------------------------------------------------------------------------
 //  Floor transitions
@@ -120,6 +121,7 @@ function disposeWorld(w) {
   stage.scene.remove(w.group);
   w.group.traverse(o => { if (o.geometry) o.geometry.dispose(); });
   if (w.material) w.material.dispose();
+  for (const n of w.npcs || []) if (n.mat) n.mat.dispose();
   // The light map is a CPU-side sampler that also owns a DataTexture; only the
   // texture is a GPU resource, so only the texture is disposed.
   if (w.lightMap && w.lightMap.tex && w.lightMap.tex.dispose) w.lightMap.tex.dispose();
@@ -162,10 +164,13 @@ function loadFloor(n, c) {
   stage.setLightMap(world.lightMap);
   player.props = world.blockers;
   squad.reset();
+  prisonerWalk = null;
   shots.length = 0; if (projectiles) projectiles.clear(); if (bossFx) bossFx.clear();
   window.renderStats = world.stats;
   floorBanner(n);
 }
+
+const bossFloorAt = n => stageNum === FINAL_STAGE || n === MAX_FLOOR;
 
 // The arguments that define a floor. One place, so the generator is called
 // identically everywhere - which is also what co-op needs to stay in step.
@@ -173,7 +178,7 @@ function floorGenArgs(n) {
   const final = stageNum === FINAL_STAGE;
   return [stageSeed, final ? MAX_FLOOR : n, {
     armory: !final && n === armoryFloor,
-    boss: final || n === MAX_FLOOR,
+    boss: bossFloorAt(n),
     shop: !final && n === shopFloor,
     quest: final ? undefined : questPlan[n],
     themeName: theme.name,
@@ -193,6 +198,7 @@ function generateAndEnter(n, arrive) {
 
   assignEnemyTypes(floor, stageSeed, gn, theme.name);   // natives, packs and their handlers
   spreadEnemies(floor, stageSeed, gn);                  // then spread them over their rooms
+  questSpawn(floor);                                    // this floor's mini-boss, thief or prisoner key, if any
   if (floor.boss) {
     const b = floor.enemies.find(e => e.boss);
     if (b) { b.final = stageNum === FINAL_STAGE; b.bossId = b.final ? 'final' : theme.id; }
@@ -211,6 +217,7 @@ function generateAndEnter(n, arrive) {
   window.renderStats = world.stats;
 
   squad.reset();
+  prisonerWalk = null;
   shots.length = 0; if (projectiles) projectiles.clear(); if (bossFx) bossFx.clear();
   enemies = floor.enemies.map(s => new Enemy(s, floor, stage, theme, squad));
   Enemy.all = enemies;      // js/boss.js counts a boss's live minions through this
@@ -220,7 +227,10 @@ function generateAndEnter(n, arrive) {
   if (floor.boss && stageNum !== FINAL_STAGE && bossDead[stageNum]) {
     const bi = enemies.findIndex(e => e.boss);
     if (bi >= 0) { stage.scene.remove(enemies[bi].mesh); enemies.splice(bi, 1); }
+    openSafeDoor();
   }
+  questBuild(floor, { enemies, propObjs, decorObjs: world.decorObjs });
+  setupShop();
 
   explored = new Uint8Array(floor.w * floor.h);
   baseGuards = enemies.length;
@@ -254,6 +264,7 @@ function floorMsg(n) {
 function startFloor(n) {
   if (floorCache[n]) { disposeWorld(floorCache[n].world); disposeEnemies(floorCache[n].enemies); delete floorCache[n]; }
   if (world && !floorCache[floorNum]) { disposeWorld(world); disposeEnemies(enemies); world = null; enemies = []; }
+  allyReset();                       // a fresh floor starts without an ally
   generateAndEnter(n, n > 1 ? 'down' : null);
   floorMsg(n);
 }
@@ -264,8 +275,9 @@ function startFloor(n) {
 function changeFloor(n, dir) {
   if (dir === 'up' && !floorCache[n]) { flash('The way back up has fallen in behind you.'); return; }
   Sfx.play('stairs');
+  allyDepart();                      // a following ally close by comes too
   saveFloor();
-  search = null;
+  search = null; cb.draw = null; cb.eat = null;
   const c = floorCache[n];
   if (c) {
     delete floorCache[n];
@@ -276,13 +288,19 @@ function changeFloor(n, dir) {
     generateAndEnter(n, dir);
     floorMsg(n);
   }
+  allyArrive();
+  hunger.fight = 0;
 }
 
 // Move to the next stage: a new theme, a new plan, and every floor of the old
 // stage left behind as it was.
 function enterStage(s) {
   Sfx.play('stairs');
+  allyDepart();
   saveFloor();
+  search = null; cb.draw = null; cb.eat = null;
+  prisonerRuns[stageNum] = prisonerRun;
+  prisonerRun = prisonerRuns[s] || null;
   stageNum = s;
   theme = themeOfStage(s);
   planStage(s);
@@ -295,6 +313,7 @@ function enterStage(s) {
   generateAndEnter(1, null);
   flash(s === FINAL_STAGE ? 'The stair opens onto the sky.' : `${theme.name}.`, 'lore');
   if (s !== FINAL_STAGE) floorMsg(1);
+  allyArrive();
 }
 
 // Where you stand when you arrive on a floor. Coming down, you appear at its
@@ -306,145 +325,7 @@ function arriveBy(dir) {
   player.vx = player.vz = 0;
 }
 
-// ---------------------------------------------------------------------------
-//  Interaction
-// ---------------------------------------------------------------------------
-let search = null;
-function lookTarget() {
-  const dx = -Math.sin(player.yaw), dz = -Math.cos(player.yaw);
-  let best = null, bestD = 1e9;
-  for (const o of propObjs) {
-    if (o.p.opened) continue;
-    const vx = o.x - player.x, vz = o.z - player.z, d = Math.hypot(vx, vz);
-    if (d > 2.5 || (vx * dx + vz * dz) / d < 0.78) continue;
-    if (d < bestD) { best = o; bestD = d; }
-  }
-  return best;
-}
-function targetInfo(o) {
-  if (o.p.kind === 'door' && !inv.has('key', o.p.lock)) return { label: `Locked â€” needs the ${o.p.keyLabel}`, time: 0, locked: true };
-  return PROP_INFO[o.p.kind] || { label: 'Search', time: 1 };
-}
-
-const SEARCH_NOISE = { chest: 3, vaultchest: 3, barrel: 4, rubble: 4, door: 5, sarcophagus: 6, well: 4, cage: 3, anvil: 3, crate: 4 };
-
-function updateSearch(dt) {
-  const target = lookTarget();
-  const info = target && targetInfo(target);
-  const holding = player.keys[KEYS.interact];
-  if (target && !info.locked && holding) {
-    if (!search || search.o !== target) search = { o: target, t: 0 };
-    search.t += dt;
-    if (search.t >= info.time) { finishSearch(target); search = null; }
-  } else search = null;
-
-  const prompt = el('prompt');
-  if (target) {
-    prompt.style.display = 'block';
-    el('promptKey').textContent = keyName(KEYS.interact);
-    el('promptText').textContent = info.locked ? info.label : info.label;
-    el('barFill').style.width = (search && info.time ? Math.min(1, search.t / info.time) * 100 : 0) + '%';
-  } else if (inv.stones > 0) {
-    prompt.style.display = 'block';
-    el('promptKey').textContent = keyName(KEYS.interact);
-    el('promptText').textContent = `Throw a stone  (${inv.stones})`;
-    el('barFill').style.width = '0%';
-  } else prompt.style.display = 'none';
-  return target;
-}
-
-function finishSearch(o) {
-  loud(SEARCH_NOISE[o.p.kind] || 3);
-  if (o.p.kind === 'door') {
-    inv.remove(inv.pack.find(i => i.type === 'key' && i.lock === o.p.lock));
-    openDoor(o);
-    flash(`The ${o.p.room} is open.`, 'good');
-    return;
-  }
-  const drops = o.p.left || (o.p.fixed ? [{ type: 'potion', kind: o.p.fixed, n: 1 }]
-    : [...rollLoot(o.p.kind, effFloor(), makeRng(o.p.seed), o.p.bonus || 0, o.p.gear || []), ...(o.p.extra || [])]);
-  Sfx.play(o.p.kind === 'chest' ? 'chest' : 'pickup');
-  const got = [], left = [], notes = [];
-  for (const d of drops) {
-    const text = inv.add(d);
-    if (text) got.push(text);
-    else if (d.type === 'arrows') notes.push('quiver full');
-    else if (d.type === 'stones') notes.push('no room for stones');
-    else left.push(d);
-  }
-  if (left.length) { o.p.left = left; notes.push(`pack full, ${left.length} left`); }
-  else {
-    o.p.opened = true;
-    if (o.bone) world.bones.open(o.bone, o.p.kind === 'sarcophagus' ? 0.7 : 1.7);
-    else if (o.bone === 0) { /* no moving part: nothing to animate */ }
-  }
-  let msg = got.length ? 'Found ' + got.join(', ') : left.length ? '' : 'Nothing worth taking';
-  if (notes.length) msg += (msg ? ' ' : '') + `(${notes.join(', ')})`;
-  flash(msg, got.length ? 'loot' : 'info');
-}
-
-function openDoor(o) {
-  Sfx.play('door');
-  floor.tiles[o.p.y * floor.w + o.p.x] = T_FLOOR;
-  o.p.opened = true;
-  for (const n of [o.bone, ...(o.extra || [])]) world.bones.open(n, 0.6);
-}
-
-// ---------------------------------------------------------------------------
-//  Things in flight
-// ---------------------------------------------------------------------------
-//  One pool, built once and reused for every floor of the run. The flight
-//  maths is stepArrow() in core/ranged.js, which is pure and knows nothing
-//  about the renderer; everything here is the bookkeeping that joins it to the
-//  pool and to the damage rules.
-let projectiles = null;
-const shots = [];
-
-function fireShot(from, kind, speed, tx, ty, tz, owner, dmg) {
-  if (!projectiles) projectiles = buildProjectiles(stage);
-  const K = PROJ_KINDS[kind] || PROJ_KINDS.arrow;
-  const sy = from.y !== undefined ? from.y : 1.25;
-  let vx = tx - from.x, vy = ty - sy, vz = tz - from.z;
-  const d = Math.hypot(vx, vy, vz) || 1;
-  // Lead the drop: a shot aimed straight at you lands at your feet, so the
-  // launch is lifted by roughly what gravity will take back over the flight.
-  const tof = d / speed;
-  vy += 0.5 * K.grav * tof * tof;
-  const n = Math.hypot(vx, vy, vz) || 1;
-  const slot = projectiles.take(kind);
-  shots.push({
-    slot, kind, x: from.x, y: sy, z: from.z,
-    vx: vx / n * speed, vy: vy / n * speed, vz: vz / n * speed,
-    gravity: K.grav, owner, dmg, life: 4,
-  });
-  Sfx.play(kind === 'arrow' || kind === 'bolt' ? 'bow' : 'wand_' + (kind === 'hex' ? 'sleep' : kind === 'spore' ? 'frost' : kind), 0.8);
-  loud(4);
-}
-
-function updateShots(dt) {
-  if (!projectiles) return;
-  for (let i = shots.length - 1; i >= 0; i--) {
-    const a = shots[i];
-    a.life -= dt;
-    const hit = stepArrow(a, dt, floor, enemies, a.owner === 'player' ? null : player, null);
-    if (hit) {
-      if (hit.type === 'player') {
-        damage(a.dmg * ZONE_MUL.body * (1 - inv.armorRed('body')), { x: a.x, z: a.z });
-      } else if (hit.type === 'hit') {
-        const killed = hit.e.hurt(a.dmg * (ZONE_MUL[hit.zone] || 1) * (hit.e.resist[hit.zone] || 1), player);
-        Sfx.play(killed ? 'edie' : 'ehurt');
-        if (killed) { if (hit.e.boss) bossDefeated(hit.e); else makeCorpse(hit.e, false); }
-      }
-      pending.push({ x: a.x, z: a.z, r: BOW.impactNoise, src: null });
-      projectiles.free(a.slot); shots.splice(i, 1); continue;
-    }
-    if (a.life <= 0) { projectiles.free(a.slot); shots.splice(i, 1); continue; }
-    projectiles.place(a.slot, a.x, a.y, a.z, a.vx, a.vy, a.vz);
-  }
-  projectiles.flush();
-}
-
-// ---- throwing stones: the stealth verb the old build was missing ---------
+// ---- throwing stones ------------------------------------------------------
 function throwStone() {
   if (inv.stones <= 0) return;
   inv.stones--;
@@ -473,117 +354,91 @@ function updateStones(dt) {
 }
 
 // ---------------------------------------------------------------------------
-//  Combat
+//  The player, once a frame: speed, noise, stamina, upkeep, and whatever the
+//  hands are doing.
 // ---------------------------------------------------------------------------
-function startAttack() {
-  const w = wstats();
-  if (w.ranged) { flash('The bow is not usable yet.'); return; }
-  if (cb.atk || cb.block || inv.swapT > 0 || (cb.stamina < w.stam && !dev.on)) return;
-  spend(w.stam);
-  Sfx.play('swing');
-  cb.atk = { t: 0, hit: false };
-}
-
-function playerHit() {
-  const w = wstats();
-  const t = findMeleeTarget(player, eyeY(), enemies, floor, w.reach);
-  if (!t) { loud(2); return; }
-  if (!t.zone) { loud(2); HUD.mark('aim off', '#aaa'); return; }
-  const e = t.e;
-  const sneak = !e.boss && e.state !== 'alert' && !e.seen;
-  // A big or alert creature caps how much a sneak attack is worth: a dagger
-  // in the back of a brute hurts it badly, but it does not drop it.
-  const sneakMul = sneak ? Math.min(w.sneak, e.sneakCap) : 1;
-  const dmg = w.dmg * Math.min(TUNE.damageCap, ZONE_MUL[t.zone]) * sneakMul
-    * (inv.buffs.might > 0 ? 1.4 : 1) * (e.resist[t.zone] || 1);
-  const killed = e.hurt(dmg, player);
-  // A silent kill is silent: the whole point of creeping up is that nothing is
-  // heard, so the blow that lands it gets no impact sound of its own.
-  if (!(killed && sneak)) Sfx.play('hit');
-  Sfx.play(killed ? 'edie' : 'ehurt', killed && sneak ? 0.25 : 1);
-  loud(sneak && killed ? 2 : w.noise);
-  if (killed) {
-    if (e.boss) bossDefeated(e); else makeCorpse(e, sneak);
-    HUD.mark(sneak ? 'SILENT KILL' : 'KILLED', '#ffd23a');
-    HUD.addLog(sneak ? 'A guard dies without a sound.' : 'A guard falls.', sneak ? 'good' : 'info');
-  } else {
-    HUD.mark(`${t.zone.toUpperCase()}${sneak ? ' Â· SNEAK' : ''}  ${Math.round(dmg)}`, t.zone === 'head' ? '#ff9a3a' : '#fff');
-  }
-}
-
-function bossDefeated(e) {
-  bossDead[stageNum] = true;
-  Sfx.play('levelup');
-  const rng = makeRng((e.seed ^ 0xb055) >>> 0);
-  const epic = rollEquipment(effFloor(), rng, {});
-  epic.tier = rng() < TUNE.bossLegendary ? 4 : 3;
-  const extra = rollEquipment(effFloor(), rng, { boost: 1, minTier: 2 });
-  propObjs.push({
-    p: { kind: 'corpse', x: Math.floor(e.x / TILE), y: Math.floor(e.z / TILE), opened: false, seed: e.seed,
-         left: [epic, extra, { type: 'gold', n: rng.int(120, 200) }] },
-    x: e.x, z: e.z, r: 0, bone: 0,
-  });
-  flash('The warlord falls. Loot it. The way down is open.', 'good');
-  HUD.objective('Take the stairs down');
-}
-
-function makeCorpse(e, sneak) {
-  squad.corpses.push({ x: e.x, z: e.z });
-  const bonus = sneak ? 0.15 : 0;
-  if (!rollLoot('corpse', effFloor(), makeRng(e.seed), bonus, e.gear).length) return;
-  propObjs.push({
-    p: { kind: 'corpse', x: Math.floor(e.x / TILE), y: Math.floor(e.z / TILE), opened: false, seed: e.seed, bonus, gear: e.gear },
-    x: e.x, z: e.z, r: 0, bone: 0,
-  });
-}
-
-function resolveEnemyAttack(e, zone) {
-  const w = wstats();
-  const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
-  const dx = e.x - player.x, dz = e.z - player.z, d = Math.hypot(dx, dz) || 1;
-  const facing = (dx * fx + dz * fz) / d > 0.2;
-  const full = TUNE.enemyDmg * e.dmgMul * (e.boss ? TUNE.bossDmgMul : 1) * ZONE_MUL[zone] * (1 - inv.armorRed(zone));
-  if (cb.block && facing && !w.ranged) {
-    if (zone === 'legs') HUD.mark('LEG SWEEP', '#ff6a4a');
-    else if (cb.blockT <= w.parryWin) {
-      e.stun = 1.0; e.winding = false; e.atkCd = 0.6;
-      HUD.mark('PARRY', '#7fe8ff'); loud(5); return;
-    } else if (w.blockCost > 0) {
-      if (cb.stamina >= w.blockCost || dev.on) { spend(w.blockCost); HUD.mark('BLOCKED', '#cfe'); loud(5); return; }
-      cb.stamina = 0; HUD.mark('GUARD BROKEN', '#ff6a4a'); damage(full * 0.5, e); return;
-    }
-  }
-  cb.atk = null;
-  damage(full, e);
-}
-
+const inSafeRoom = () => {
+  const s = floor.safe;
+  return !!(s && s.open && player.tileX >= s.rect.x0 && player.tileX <= s.rect.x1 && player.tileY >= s.rect.y0 && player.tileY <= s.rect.y1);
+};
 function updateCombat(dt) {
-  player.speedMul = (dev.on ? 5 : 1) * (inv.buffs.swift > 0 ? 1.35 : 1);
+  inSafe = inSafeRoom();
+  player.speedMul = (dev.on ? 5 : 1) * (inv.buffs.swift > 0 ? 1.35 : 1) * pst.moveMul();
+  updateUpkeep(dt);
   player.noiseBonus = inv.armorNoise();
-  player.stealthMul = inv.buffs.shadow > 0 ? 0.5 : 1;
+  player.noiseMul = PD.noiseMul; player.crouchNoise = PD.crouchNoise; player.senseMul = PD.senseMul;
+  const hidden = hatUpdate(dt);
+  player.stealthMul = hidden ? 0 : inv.buffs.shadow > 0 ? 0.5 : 1;
   if (inv.refillStamina) { cb.stamina = STAMINA_MAX; inv.refillStamina = false; }
 
   if (player.sprinting) spend(TUNE.sprintDrain * dt);
   else if (cb.delay > 0) cb.delay -= dt;
-  else cb.stamina = Math.min(STAMINA_MAX, cb.stamina + TUNE.staminaRegen * (inv.buffs.vigor > 0 ? 2 : 1) * dt);
+  else cb.stamina = Math.min(STAMINA_MAX, cb.stamina + TUNE.staminaRegen * (inv.buffs.vigor > 0 ? 2 : 1)
+    * (inv.buffs.hearty > 0 ? 1.5 : 1) * (1 + inv.stamBonus) * PD.regenMul * hunger.regenMul() * dt);
+  cb.stamina = Math.min(cb.stamina, STAMINA_MAX * hunger.maxStaminaMul());
   if (dev.on) cb.stamina = STAMINA_MAX;
   if (cb.stamina <= 1) cb.canSprint = false; else if (cb.stamina > 25) cb.canSprint = true;
-  player.canSprint = cb.canSprint;
+  player.canSprint = cb.canSprint && hunger.canSprint() && !cb.eat;
 
-  if (cb.press) { startAttack(); cb.press = false; }
+  for (const k of ['bashCd', 'rageCd', 'limpMsg', 'dashCd', 'iframe', 'exhT']) if (cb[k] > 0) cb[k] -= dt;
+  if (cb.dash.n < PD.dashMax) chargeTick(cb.dash, dt, PD.dashMax, PD.dashRecharge); else cb.dash.t = 0;
+  if (cb.dashReq) { cb.dashReq = false; tryDash(); }
+  if (inv.rageReq) { playRage(inv.rageReq); inv.rageReq = null; }
+  if (inv.zapReq) { const z = inv.zapReq; inv.zapReq = null; zapWand(z); }
+  if (cb.zap && (cb.zap.t += dt * (cb.zap.slow ? TUNE.exhaustedAtkMul : 1)) >= cb.zap.dur) cb.zap = null;
+
+  if (cb.press) {
+    cb.press = false;
+    if (!inSafe || cb.eat) startAttack(); else flash('No one fights in the safe room.');
+  }
+  if (cb.draw) updateDraw(dt);
   if (cb.atk) {
     const w = wstats();
-    cb.atk.t += dt;
+    cb.atk.t += dt * (cb.atk.slow ? TUNE.exhaustedAtkMul : 1);
     if (!cb.atk.hit && cb.atk.t >= w.dur * w.hitAt) { cb.atk.hit = true; playerHit(); }
-    if (cb.atk.t >= w.dur) cb.atk = null;
+    if (cb.atk && cb.atk.t >= w.dur) cb.atk = null;
   }
-  const canBlock = cb.want && !cb.atk && inv.swapT <= 0 && !wstats().ranged && (cb.stamina > 0 || dev.on);
+  const canBlock = cb.want && !cb.atk && !cb.eat && !cb.zap && !pst.has('stun') && inv.swapT <= 0 && !wstats().ranged && (cb.stamina > 0 || dev.on);
   if (canBlock) { if (!cb.block) { cb.block = true; cb.blockT = 0; } else cb.blockT += dt; } else cb.block = false;
 }
 
 // ---------------------------------------------------------------------------
 //  Damage and death
 // ---------------------------------------------------------------------------
+function bossDefeated(e) {
+  bossDead[stageNum] = true;
+  Sfx.play('levelup');
+  awardKill(e, false);
+  discover('boss:' + e.def.id, e.def.name);
+  const rng = makeRng((e.seed ^ 0xb055) >>> 0);
+  const epic = rollEquipment(effFloor(), rng, {});
+  epic.tier = rng() < TUNE.bossLegendary ? 4 : 3;
+  const uniq = epic.tier === 4 ? rollUniqueGear(rng, rng() < 0.5) : null;
+  const left = [uniq || epic, rollEquipment(effFloor(), rng, { boost: 1, minTier: 2 }), { type: 'gold', n: rng.int(120, 200) }];
+  if (rng() < 0.25) left.push({ type: 'rage' });
+  propObjs.push({
+    p: { kind: 'corpse', x: Math.floor(e.x / TILE), y: Math.floor(e.z / TILE), opened: false, seed: e.seed, left },
+    x: e.x, z: e.z, r: 0, bone: 0,
+  });
+  flash('The warlord falls. Loot it. A slab of rock grinds open to the north.', 'good');
+  HUD.objective('Take the stairs down');
+  openSafeDoor();
+}
+
+function makeCorpse(e, sneak) {
+  awardKill(e, sneak);
+  if (e.minion || e.isAlly) return;
+  squad.corpses.push({ x: e.x, z: e.z });
+  const left = rollLoot('corpse', effFloor(), makeRng(e.seed), sneak ? 0.15 : 0, e.gear, e.type);
+  if (e.loot) left.push({ type: 'gold', n: e.loot });                 // stolen gold
+  if (e.carry) left.push(e.carry);                                    // the cell key a quest guard carries
+  if (!left.length) return;
+  propObjs.push({
+    p: { kind: 'corpse', x: Math.floor(e.x / TILE), y: Math.floor(e.z / TILE), opened: false, seed: e.seed, left },
+    x: e.x, z: e.z, r: 0, bone: 0,
+  });
+}
+
 const shake = { t: 0, dur: 0.32, mag: 0 };
 function damage(n, from) {
   if (settings.shake) { shake.mag = Math.min(0.055, 0.012 + n * 0.0012); shake.t = shake.dur; }
@@ -601,7 +456,7 @@ function endRun(won) {
   p.innerHTML = `<div class="win" style="text-align:center;max-width:520px">
     <h1>${won ? 'The warlord is dead' : `You died on stage ${stageNum}, floor ${floorNum}`}</h1>
     <h2>${won ? 'End of this build' : 'The dungeon keeps what it takes'}</h2>
-    <p class="dim" style="font-size:13px">Seed ${runSeed} Â· ${theme.name}</p>
+    <p class="dim" style="font-size:13px">Seed ${runSeed} · ${theme.name}</p>
     <p><button class="primary" id="againBtn">New run</button></p></div>`;
   p.classList.add('on');
   el('againBtn').addEventListener('click', () => { location.search = '?seed=' + ((Math.random() * 4294967296) >>> 0); });
@@ -635,6 +490,9 @@ function updateViewmodel(dt) {
   let x = 0.27, y = -0.42, z = -0.78, rx = -0.10, ry = -0.38, rz = 0.44;
   if (cb.block) { x = 0.06; y = -0.26; z = -0.70; rx = -0.04; ry = -0.10; rz = 0.08; }
   if (inv.swapT > 0) y -= 0.5 * Math.sin(inv.swapT / SWAP_TIME * Math.PI);
+  if (cb.eat) y -= 0.4;
+  if (cb.draw) { const f = Math.min(1, cb.draw.t / wstats().draw); x = 0.12; y = -0.28; z = -0.70 + 0.14 * f; rx = 0; ry = -0.05; rz = 0.05; }
+  if (cb.zap) { const s = Math.sin(Math.min(1, cb.zap.t / cb.zap.dur) * Math.PI); z -= 0.2 * s; y += 0.08 * s; }
   let k = 1 - Math.exp(-16 * dt);
   if (cb.atk) {
     const ws = wstats(), p = Math.min(1, cb.atk.t / ws.dur), s = Math.sin(p * Math.PI);
@@ -697,7 +555,8 @@ function discoverEnemiesInView() {
   for (const e of enemies) {
     const dx = e.x - player.x, dz = e.z - player.z, d = Math.hypot(dx, dz);
     if (d > 16 || (dx * fx + dz * fz) / (d || 1) < 0.5 || !hasLOS(floor, player.x, player.z, e.x, e.z)) continue;
-    discover(e.boss ? 'enemy:boss' : 'enemy:goblin', e.boss ? 'Cave Warlord' : 'Goblin Guard');
+    if (e.boss) discover('boss:' + e.def.id, (e.def && e.def.name) || 'Boss');
+    else discover('enemy:' + e.type, e.T.name || 'Goblin Guard');
   }
 }
 
@@ -716,6 +575,7 @@ function updateRespawn(dt) {
   const a = roomPoint(floor, pick(homes), Math.floor(Math.random() * 8));
   const b = roomPoint(floor, pick(open), Math.floor(Math.random() * 8));
   const e = new Enemy({ x: a.x, y: a.y, route: [a, b], seed: (Math.random() * 4294967296) >>> 0, home: 0 }, floor, stage, theme, squad);
+  e.resp = true;
   stage.scene.add(e.mesh);
   enemies.push(e);
 }
@@ -739,6 +599,7 @@ addEventListener('mousemove', e => { if (document.pointerLockElement === canvas)
 function pressAction(code) {
   if (code === KEYS.attack) cb.press = true;
   if (code === KEYS.block) cb.want = true;
+  if (code === KEYS.dash) cb.dashReq = true;
 }
 addEventListener('keydown', e => {
   if (!e.repeat && e.code === 'Backquote') setDev(!dev.on);
@@ -757,7 +618,7 @@ addEventListener('keydown', e => {
     if (e.code === KEYS.interact && !lookTarget()) throwStone();
   }
   player.keys[e.code] = true;
-  if (e.code === 'ControlLeft') e.preventDefault();
+  if (e.code === 'ControlLeft' || (state === 'play' && e.code === 'Space')) e.preventDefault();
 });
 addEventListener('keyup', e => { player.keys[e.code] = false; if (e.code === KEYS.block) cb.want = false; });
 addEventListener('blur', () => { player.keys = {}; cb.want = false; });
@@ -889,6 +750,9 @@ function frameBody(now) {
       if (!e.dead && e.state === 'alert') anyAlert = true;
     }
     squad.update(dt, anyAlert);
+    if (allyRun) allyStep(dt, noise);
+    if (prisonerWalk) prisonerStep(dt);
+    checkShopSight();
 
     reveal();
     if ((frameNo = (frameNo + 1) % 15) === 0) discoverEnemiesInView();
@@ -944,7 +808,7 @@ function frameBody(now) {
 
   fpsAcc += dtRaw; fpsN++;
   if (fpsAcc > 0.5) { fps = Math.round(fpsN / fpsAcc); fpsAcc = 0; fpsN = 0;
-    HUD.setPerf(`${fps} fps Â· ${world.stats.draws + enemies.length + 1} draws Â· 2 shaders Â· 2 textures`); }
+    HUD.setPerf(`${fps} fps · ${world.stats.draws + enemies.length + 1} draws · 2 shaders · 2 textures`); }
 
   stage.render(t);
 }

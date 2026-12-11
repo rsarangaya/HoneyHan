@@ -1,6 +1,6 @@
 # PLANS — HoneyHan Reforged
 
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 
 The plan for re-baselining **HoneyHan-Reforged** onto the real source (the
 `upgrades` branch). The detailed system-by-system analysis lives in
@@ -83,16 +83,21 @@ all features are ported properly" and are **settled** — revisit only with a re
   `props.js`. `Batch` gained `ell`, `disc` and `lathe`; doors can move by any pose.
   Left out: see STATUS.md "Known gaps".
 
+- **Phase 7 — quests, wands, shop, progression.** Six encounters, XP and the
+  character tab, hunger and eating, wands, Rage, bow, shield, dash, the merchant,
+  shrine and altars, locked and trapped chests, a refreshed codex. The run's own
+  code now lives in `js/game/` (`rpg`, `arms`, `interact`, `quests`, `actors`) and
+  `js/ui/shop.js`. Also fixed: the safe room behind a boss never opened. Left out:
+  see STATUS.md "Known gaps".
+
 ### In progress
 
-- Nothing is in progress. Phase 7 is next.
+- Nothing is in progress.
 
 ### Remaining
 
-- **Phase 7 — quests, wands, shop, progression.** All four are loaded but unwired:
-  no XP is awarded, there is no level-up UI, hunger never ticks, wands are not bound
-  to input, and the shop never opens. Also refresh the stale codex in `screens.js`
-  (2 enemy cards against 37 types and 9 bosses; no food/wand/stone cards).
+- **Theme mechanics.** Water, moonlight, brush, ice, crowd, bells, runes, moving
+  shelves: no phase had picked these up.
 - **Phase 8 — co-op.** `js/net/coop.js` is an unadapted verbatim copy and is never
   started from `main.js`. The **design** question — whether Reforged adopts the
   `upgrades` generator wholesale or keeps its own and syncs more state — is an Opus

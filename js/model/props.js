@@ -118,6 +118,8 @@ function drawProp(b, p, theme, bones) {
       b.box(0.12 * s, 0.62 * s, 0.7 * s, st.gold, trim, 0.3 * s, 0.3 * s, 0);
       b.box(0.14, 0.14, 0.05, st.gold, trim, 0, 0.5 * s, 0.34 * s);
       if (p.holdsKey) b.box(0.06, 0.06, 0.06, st.flameHot, rgb(0xffe060), 0, 0.5 * s + 0.13, 0.34 * s);
+      if (p.locked) b.box(0.13, 0.15, 0.07, st.iron, rgb(0xb8bec8), 0, 0.38 * s, 0.36 * s);          // a padlock
+      if (p.trap) b.box(0.92 * s, 0.014, 0.014, st.cloth, rgb(0x7a2a20), 0, 0.09, 0.4 * s);          // a faint tripwire
       // the lid gets its own bone so it can swing open without a new draw call
       bone = bones.alloc(pos.x, 0, pos.z, yaw, { hinge: [0, 0.5 * s, -0.325 * s], max: -1.2 });
       b.bone_(bone);

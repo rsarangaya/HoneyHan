@@ -1,10 +1,9 @@
 # STATUS — HoneyHan Reforged
 
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 
-**Where it stands:** the engine is sound. Phases 1–6 and 5b are complete. What
-remains is mostly wiring: ported systems with no UI or input, the theme stealth
-mechanics, and co-op.
+**Where it stands:** Phases 1–7 and 5b are complete. Quests, wands, the shop and
+progression are playable. What remains is the theme stealth mechanics, co-op and art.
 
 See [PLANS.md](PLANS.md) for the plan and [PORT-PLAN.md](PORT-PLAN.md) for the
 system-by-system analysis.
@@ -17,7 +16,7 @@ system-by-system analysis.
 |---|---|---|
 | `HoneyHan-main/` | Stale copy of the repo's `main` branch, 11 JS files | **Reference only. Not the source.** |
 | `HoneyHan-upgrades/` | The real source: the `upgrades` branch, 27 JS files, ~12,065 lines | Port *from* this |
-| `HoneyHan-Reforged/` | The rewrite being re-baselined, 34 JS files, ~10,700 lines | Port *into* this |
+| `HoneyHan-Reforged/` | The rewrite being re-baselined, 42 loaded scripts | Port *into* this |
 
 ---
 
@@ -25,11 +24,22 @@ system-by-system analysis.
 
 Each of these was actually run and the result observed.
 
-- **Syntax.** `node --check` passes on all 34 JS files, 0 failures.
-- **Load.** 0 load-time errors with the `window.__errs` trap installed in
-  `index.html`. All 35 script tags parse.
-- **Full run.** 21 floors, seed 11, 420 simulated frames, **0 errors**. Depth
-  1.0 → 9.5, themes cellar → jungle → chapel → library → final.
+- **Syntax.** `node --check` passes on every JS file, 0 failures. No top-level name
+  is declared twice across the 42 loaded scripts.
+- **Phase 7, in the browser** (seed 7, `frameBody`-driven, `window.__errs` empty,
+  `programs: 2`):
+  - Quests: all six were built and driven (mini-boss, shrine, wanted guard, sack
+    thief, prisoner, ally). The wanted reward, prisoner reward and ally recruit,
+    follow and stair travel worked.
+  - Weapons: all six wands, Hanahan's Rage, a bow shot, the dash, eating, spending
+    stat and skill points.
+  - World: buying and selling, smashing a locked chest, the three trap effects, a
+    boss dying, the rock door opening and walking through to the next stage, death
+    by burning leaving a corpse and XP, the death screen.
+  - Screens: the pack, the character tab, the codex tabs and the shop were looked at
+    or counted; Esc closes the shop.
+- **Soak.** 21 floors across all 5 stages with enemies forced into alert and rage and
+  the stairs taken both ways: 0 errors.
 - **Render budget held.** At most 16 world draw calls and 77k triangles (152k
   vertices) per floor, over every floor of all 7 themes and the final arena
   (measured with Phase 6 dressing in, seed 11 derived).
@@ -79,6 +89,11 @@ Each of these was actually run and the result observed.
 - **Real play-through.** The preview pane gives no pointer lock, so mouse-look play
   has never been tested. This is the biggest gap — everything above is simulated
   frames, not a human playing.
+- **Phase 7 balance and feel.** XP pace, prices, hunger drain, wand strength and
+  trap damage are the `upgrades` numbers and have not been played.
+- **Phase 7, driven only partly.** Lockpicking with a pick, the shrine's Accept
+  button, shield block and bash, the unique helmet's two effects, thief goblins
+  stealing gold, the thief noticing you on its own (it was alerted by a hit).
 - **Console logs.** `preview_console_logs` always returns "No console logs" in this
   pane, so runtime warnings are invisible.
 - **`cave 0/1` boss move.** The Cave Warlord's only move never fired in the last
@@ -98,14 +113,11 @@ Each of these was actually run and the result observed.
 | Gap | Detail |
 |---|---|
 | **Theme mechanics** | `main.js` runs none of them: water, moonlight/shade, brush, ice, crowd, bells, runes, library moving shelves. Their floor art is drawn (moving shelves excepted). |
-| **Dressing left out** | Chest padlock and trap-wire tells (locks and traps are not wired), the rune circle's pulse and mist, the final arena's open sky, light-shaft beams. |
+| **Dressing left out** | The rune circle's pulse and mist, the final arena's open sky, light-shaft beams. |
 | **See-through effects** | One opaque material, so water, ice, ice door, moonlight and shade are solid shapes. |
-| **XP and levelling** | `prog` and `PD` exist and `derive()` runs, but `addXp` is never called from `main.js` and there is no level-up UI. |
-| **Hunger** | `hunger.js` is loaded and referenced only by `loot.js`. Never ticked — 0 references in `main.js`. |
-| **Wands** | Loaded; `castWand` is called only from inside `wands.js`. Not bound to input. |
-| **Shop** | Loaded and generated into floors, but never opens. |
+| **Left out of Phase 7** | Mimic chests, bomb goblins' bombs, loot scattered on the floor (it stays in the body), knockback, boss weak-point windows, floating names over named enemies. |
 | **Co-op** | `js/net/coop.js` is an unadapted verbatim copy, 920 lines, never started from `main.js` (0 references). |
-| **Codex** | Stale in `screens.js`: 2 enemy cards against 37 types and 9 bosses; no food, wand or stone cards. |
+| **Unused files** | `js/` still holds pre-`core/` copies (`combat.js`, `gen.js`, `loot.js`, `player.js`, …) that `index.html` does not load. |
 | **Art** | Contact shadows and the surface-detail fix were approved before the re-baseline and never built. |
 
 ---
@@ -132,10 +144,12 @@ Worth knowing before touching it again.
 - **Any non-default material setting compiles another shader program.** The third
   program was `bossfx.js` setting `DoubleSide` (fixed: its flat marks face up).
   Textures growing 4 → 5/6 and beyond was cached floors' light maps, not a leak.
-- **Phase 7 will bring these back.** Not run today, since nothing calls them yet:
-  `quests.js` name tags are sprites with a canvas texture each, which
-  `disposeEnemies` never frees; `wands.js` and `ranged.js` make their own
-  Basic/Lambert materials. Each is an extra program.
+- **Load order.** `js/game/*` and `js/ui/shop.js` load before `main.js`, so their
+  top level must not read anything `main.js` declares (`params`, `stage`, …).
+- **Posed folk are real `Enemy` objects** kept out of `enemies` and listed in
+  `world.npcs`; `makeNPC` builds them and `disposeWorld` frees their materials.
+- **`wands.js` and `ranged.js` still hold unused Three.js helpers** that make their own
+  materials. Calling one adds a shader program.
 - **`Batch.blob`** jitters each pole point separately, leaving a few folded slivers
   at the top and bottom. Minor, left as is.
 - **Boss model items not ported:** Lich Bookmark fade dropped (no per-boss
@@ -151,11 +165,12 @@ Worth knowing before touching it again.
 codebase. `player.update` received unclamped `dt`, so a backgrounded tab could fling
 the player through a wall in one step. `discoverItem` was called from two files but
 defined in none. Bloom was a texture feedback loop producing pure black. Plus
-`BOSS_SCALE`, `BOSS_TELE_MAT`, `gameRng`, `Enemy.all`, `PD`, a `pickZone` signature
+the boss safe room never opening (so a boss floor's stairs could not be reached,
+fixed in Phase 7), `BOSS_SCALE`, `BOSS_TELE_MAT`, `gameRng`, `Enemy.all`, `PD`, a `pickZone` signature
 mismatch, and statuses that were ported but never attached to anything.
 
 ---
 
 ## Next step
 
-Phase 7 (quests, wands, shop, progression). Phase 6 is done.
+A real play-through with a mouse, then Phase 8 (co-op) or the theme mechanics.

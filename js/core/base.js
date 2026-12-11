@@ -80,13 +80,13 @@ const THEME_LOOK = {
 // ---- key bindings ---------------------------------------------------------
 const DEFAULT_KEYS = {
   forward: 'KeyW', back: 'KeyS', left: 'KeyA', right: 'KeyD',
-  sprint: 'ShiftLeft', crouch: 'KeyC', interact: 'KeyE', inventory: 'Tab',
+  sprint: 'ShiftLeft', dash: 'Space', crouch: 'KeyC', interact: 'KeyE', inventory: 'Tab',
   attack: 'Mouse0', block: 'Mouse2', lean: 'KeyQ', map: 'KeyM',
   slot1: 'Digit1', slot2: 'Digit2', slot3: 'Digit3', slot4: 'Digit4',
 };
 const CONTROL_LABELS = [
   ['forward', 'Move forward'], ['back', 'Move back'], ['left', 'Move left'], ['right', 'Move right'],
-  ['sprint', 'Sprint (hold)'], ['crouch', 'Crouch (hold)'], ['lean', 'Lean out of cover (hold)'],
+  ['sprint', 'Sprint (hold)'], ['dash', 'Dash'], ['crouch', 'Crouch (hold)'], ['lean', 'Lean out of cover (hold)'],
   ['interact', 'Interact, search, open (hold)'],
   ['attack', 'Attack'], ['block', 'Block and parry (hold)'],
   ['inventory', 'Inventory'], ['map', 'Expand map'],
