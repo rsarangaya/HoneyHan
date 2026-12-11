@@ -32,12 +32,13 @@ Each of these was actually run and the result observed.
 - **Full run.** 21 floors, seed 11, 420 simulated frames, **0 errors**. Depth
   1.0 → 9.5, themes cellar → jungle → chapel → library → final.
 - **Render budget held.** 6–16 draw calls, 15k–52k triangles per floor.
-  `programs: 2`, 2 textures, measured at load / floor entry only. Later in a run
-  programs reached 3 and textures 5-6, cause unknown (see Not verified).
-- **No leak (at floor entry).** Two full passes through all 5 stages stabilise at
-  `tex:4, geo:2` at floor entry; later in a run textures reached 5-6, cause unknown.
-  Cached floors verified intact (stage 4 held 5 floors, 9–16 meshes each, all with
-  position attributes, `inScene=true`, `visible=false`).
+  `programs: 2`, including boss fights with telegraphs live on all 5 stages.
+- **No leak.** Textures sit at 5 across 8 floor restarts, 3 boss floors and a resize.
+  Stair travel adds one light map per cached floor (seen up to 14) and trimming old
+  stages releases them (back to 10). Cached floors verified intact (stage 4 held 5
+  floors, 9–16 meshes each, all with position attributes, `inScene=true`, `visible=false`).
+- **Winding.** Every triangle of box, wedge, cyl, cone, plate, face and both rings
+  faces outward (blob not fully: see Traps).
 - **Generator.** All 7 stage themes plus boss and final arenas produce valid floors
   (e.g. `tavern 36x36 open=369 rooms=13 props=28 decor=132 torch=50 foes=10
   gidMax=222 shop=true`).
@@ -79,11 +80,6 @@ Each of these was actually run and the result observed.
 - **Boss models, not yet checked:** airborne dragon screenshot, real GPU, real
   input, co-op boss sync, killed-boss death pose, and visual quality under real
   lighting (giant and dragon may need a pass).
-- **Program/texture growth.** In the boss-model run, shader programs went 2 to 3
-  and textures 4 to 5/6 later in the run. Cause unidentified; not clearly from boss
-  models (the cave biped also showed 6). The "programs: 2" and "tex:4" figures under
-  Verified were taken at load / floor entry only. OPEN and uninvestigated: a
-  read-only investigation was started and stopped on request before finishing.
 
 ---
 
@@ -121,10 +117,15 @@ Worth knowing before touching it again.
 - **PowerShell `Set-Content -Encoding utf8 -NoNewline` normalizes line endings to
   LF**, after which `\r\n` patterns in `.Replace()` silently miss. Use the `Edit`
   tool for multi-line edits.
-- **`Batch.cyl` winds inward.** Its faces are back-face culled, so cylinders render
-  inside-out. `bossmodels.js` works around it with `bmCylRaw`. Props and quad tails
-  are likely affected; needs a separate fix in `batch.js`. OPEN: a fix was started
-  and stopped on request; `batch.js` is unmodified, nothing is half-done.
+- **Any non-default material setting compiles another shader program.** The third
+  program was `bossfx.js` setting `DoubleSide` (fixed: its flat marks face up).
+  Textures growing 4 → 5/6 and beyond was cached floors' light maps, not a leak.
+- **Phase 7 will bring these back.** Not run today, since nothing calls them yet:
+  `quests.js` name tags are sprites with a canvas texture each, which
+  `disposeEnemies` never frees; `wands.js` and `ranged.js` make their own
+  Basic/Lambert materials. Each is an extra program.
+- **`Batch.blob`** jitters each pole point separately, leaving a few folded slivers
+  at the top and bottom. Minor, left as is.
 - **Boss model items not ported:** Lich Bookmark fade dropped (no per-boss
   opacity); `tagY`, `iconY`, `shadow`, `flyShadow` not ported.
 - **Marker bar renders as a dark block when `markerAlpha` is 0** (cave goblin too).
@@ -145,6 +146,6 @@ mismatch, and statuses that were ported but never attached to anything.
 
 ## Next step
 
-Both items are open and untouched: fix `Batch.cyl` winding in `batch.js`, and
-investigate the third shader program and texture growth. Then Phase 6 (props and
-decor). The user may choose to skip straight to Phase 6.
+Phase 6 (props and decor). The two open items before it are fixed: `Batch.cyl` (and
+the flat `Batch.ring`, which had the same inside-out winding) and the third shader
+program.

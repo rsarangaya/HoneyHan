@@ -75,8 +75,9 @@ function buildBossFx(stage) {
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
 
+  // Front-sided on purpose: every mark is flat on the floor, wound to face up, and only ever seen from above.
+  // A double-sided material would compile a third shader program in the middle of the first boss wind-up.
   const mat = stage.makeMaterial();
-  mat.side = THREE.DoubleSide;         // seen from above and, during a leap, edge-on
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
   stage.scene.add(mesh);

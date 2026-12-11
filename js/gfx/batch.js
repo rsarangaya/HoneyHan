@@ -167,18 +167,18 @@ class Batch {
       const ny = slope / Math.hypot(1, slope);
       const k = 1 / Math.hypot(1, slope);
       this._quad(
-        [ox + c0 * rb, lo, oz + s0 * rb, ox + c1 * rb, lo, oz + s1 * rb,
-         ox + c1 * rt, hi, oz + s1 * rt, ox + c0 * rt, hi, oz + s0 * rt],
+        [ox + c0 * rb, lo, oz + s0 * rb, ox + c0 * rt, hi, oz + s0 * rt,
+         ox + c1 * rt, hi, oz + s1 * rt, ox + c1 * rb, lo, oz + s1 * rb],
         [(c0 + c1) * 0.5 * k, ny, (s0 + s1) * 0.5 * k], st, rgb, lo, hi);
       // caps as a triangle fan around the axis
       const tc = this._vert(ox, hi, oz, 0, 1, 0, st, rgb, lo, hi);
       const t0 = this._vert(ox + c0 * rt, hi, oz + s0 * rt, 0, 1, 0, st, rgb, lo, hi);
       const t1 = this._vert(ox + c1 * rt, hi, oz + s1 * rt, 0, 1, 0, st, rgb, lo, hi);
-      this.idx.push(tc, t0, t1);
+      this.idx.push(tc, t1, t0);
       const bc = this._vert(ox, lo, oz, 0, -1, 0, st, rgb, lo, hi);
       const b0 = this._vert(ox + c1 * rb, lo, oz + s1 * rb, 0, -1, 0, st, rgb, lo, hi);
       const b1 = this._vert(ox + c0 * rb, lo, oz + s0 * rb, 0, -1, 0, st, rgb, lo, hi);
-      this.idx.push(bc, b0, b1);
+      this.idx.push(bc, b1, b0);
     }
     if (spin) this.pop();
     return this;
@@ -252,8 +252,10 @@ class Batch {
       };
       const A = P(0, 0), B = P(1, 0), C = P(1, 1), D = P(0, 1);
       const a0 = (i + 0.5) / segR * Math.PI * 2;
-      this._quad([...A, ...B, ...C, ...D],
-                 flat ? [Math.cos(a0) * 0.3, Math.sin((j + 0.5) / segT * Math.PI * 2), Math.sin(a0) * 0.3]
+      // the flat ring's (i, j) axes turn the opposite way to the upright one's
+      const b0 = (j + 0.5) / segT * Math.PI * 2;
+      this._quad(flat ? [...A, ...D, ...C, ...B] : [...A, ...B, ...C, ...D],
+                 flat ? [Math.cos(a0) * Math.cos(b0), Math.sin(b0), Math.sin(a0) * Math.cos(b0)]
                       : [0, 0, 1], st, rgb, y - r, y + r);
     }
     return this;

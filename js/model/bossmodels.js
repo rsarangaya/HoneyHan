@@ -33,8 +33,8 @@ const bmEnd = (o, tagY) => { BMB.bone_(0); o.nb = bmNB; o.markerY = tagY; o.heig
 
 const bmBox = (g, w, h, d, m, x, y, z, rx = 0, ry = 0, rz = 0) => { bmEnter(g); BMB.box(w, h, d, m.st, m.c, x, y, z, ry, rz, rx); BMB.pop(); };
 const bmWedge = (g, w, h, d, t, m, x, y, z) => { bmEnter(g); BMB.wedge(w, h, d, t, m.st, m.c, x, y, z); BMB.pop(); };
-// A cylinder at the current matrix (rt at +y, rb at -y), wound outward with smooth side normals. Batch.cyl is wound
-// INWARD (its sides and caps are back-face culled by the FrontSide material), so the boss models draw their own.
+// A cylinder at the current matrix (rt at +y, rb at -y) with smooth side normals. Batch.cyl is flat-shaded, so the
+// boss models draw their own.
 function bmCylRaw(rt, rb, h, seg, m) {
   BMB._grow(seg * 6 + 4);
   const slope = (rb - rt) / h, lo = -h / 2, hi = h / 2, base = BMB.n;
