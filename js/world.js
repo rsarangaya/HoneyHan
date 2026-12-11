@@ -190,6 +190,11 @@ function buildWorld(stage, floor, theme) {
   // ---- props, decor, doors, torches -------------------------------------
   const propObjs = [];
   for (const p of floor.props) {
+    if (p.mimic) {                       // drawn by its enemy (main.js); here it is only the thing you search
+      const m = propPlace(p);
+      propObjs.push({ p, x: m.x, z: m.z, r: PROP_R.chest, bone: 0, yaw: m.yaw });
+      continue;
+    }
     const b = chunkOf(p.x, p.y);
     const r = drawProp(b, p, theme, bones);
     propObjs.push({ p, x: r.x, z: r.z, r: r.r, bone: r.bone });
@@ -238,7 +243,7 @@ function buildWorld(stage, floor, theme) {
 
   // ---- collision for guards --------------------------------------------
   const solids = [{ x: sx, z: sz, r: 1.5 }];
-  for (const o of propObjs) if (o.r > 0) solids.push({ x: o.x, z: o.z, r: o.r });
+  for (const o of propObjs) if (o.r > 0) solids.push(o.solid = { x: o.x, z: o.z, r: o.r });   // kept, so a waking mimic can clear it
   for (const o of decorObjs) if (o.r > 0.3) solids.push({ x: o.x, z: o.z, r: o.r });
 
   // small clutter still blocks the player a little, so he slides round it

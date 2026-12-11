@@ -53,7 +53,7 @@ function nearestOther(e, list, maxD, skip) {
   return best;
 }
 // Who gets enraged when the recorder plays at (x, z): living, non-boss enemies within the radius.
-const rageVictims = (list, x, z) => list.filter(o => !o.dead && !o.boss && Math.hypot(o.x - x, o.z - z) <= RAGE.radius);
+const rageVictims = (list, x, z) => list.filter(o => !o.dead && !o.boss && !(o.dormant && o.T.mimic) && Math.hypot(o.x - x, o.z - z) <= RAGE.radius);
 
 const rollWandKind = rng => { const ks = Object.keys(WANDS).filter(k => !WANDS[k].legendary), w = [25, 25, 15, 20, 15]; let r = rng() * w.reduce((a, b) => a + b, 0); for (let i = 0; i < ks.length; i++) { r -= w[i]; if (r < 0) return ks[i]; } return ks[0]; };
 // A simple glowing orb for enemy bolts (hex, thorn, curse, dart): one shared geometry and one shared material pair per colour, so a shot allocates only its two meshes.

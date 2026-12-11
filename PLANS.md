@@ -90,6 +90,10 @@ all features are ported properly" and are **settled** — revisit only with a re
   `js/ui/shop.js`. Also fixed: the safe room behind a boss never opened. Left out:
   see STATUS.md "Known gaps".
 
+- **Hazards and enemy tricks.** Boss flames, ice lanes, ale puddles, lobbed boss
+  shots, spore clouds, bomb goblins, boss summons and mimics. New file
+  `js/game/hazards.js`.
+
 ### In progress
 
 - Nothing is in progress.

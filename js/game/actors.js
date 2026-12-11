@@ -81,6 +81,10 @@ Object.assign(Enemy.prototype, {
   // Always returns null: it never lands on the player.
   fightOther(t, dt, noise) {
     const dx = t.x - this.x, dz = t.z - this.z, dist = Math.hypot(dx, dz) || 0.001;
+    if (this.T.bomb) {                                        // under Rage a bomb goblin rushes the other enemies
+      if (dist < BOMB.trigger) { this.blow(); return null; }
+      this.goTo(t.x, t.z, this.chase, dt); this.sync(dt); return null;
+    }
     this.atkCd -= dt;
     if (this.winding) {
       this.windT += dt;

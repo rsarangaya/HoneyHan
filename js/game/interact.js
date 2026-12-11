@@ -149,6 +149,15 @@ function finishSearch(o, smashed) {
   if (o.p.kind === 'altar') { player.keys[KEYS.interact] = false; dealUI.open(o); return; }
   if (o.p.kind === 'prayer') { player.keys[KEYS.interact] = false; pray(o); return; }
   if (o.p.kind === 'questnpc') { questTalk(o); return; }
+  if (o.p.mimic && o.mimic && o.mimic.dormant) {                 // it was a mimic: the lid yawns and it bites
+    const m = o.mimic;
+    m.wake(true, player);
+    m.yaw = Math.atan2(-(player.x - m.x), -(player.z - m.z));
+    discover('enemy:mimic', 'Mimic');
+    flash('It is a MIMIC!', 'bad');
+    addLog('The chest was a mimic!', 'bad');
+    return;
+  }
   if (o.p.kind === 'door') {
     loud(SEARCH_NOISE.door);
     inv.remove(inv.pack.find(i => i.type === 'key' && i.lock === o.p.lock));
@@ -210,6 +219,10 @@ function openDoor(o) {
   floor.tiles[o.p.y * floor.w + o.p.x] = T_FLOOR;
   o.p.opened = true;
   for (const n of [o.bone, ...(o.extra || [])]) world.bones.open(n, 0.6);
+  if (theme.doors && theme.doors.style === 'spore') {       // the Cellar's spore seal puffs as it gives way
+    const T = theme.mechanic.TUNE;
+    spawnCloud(o.x, o.z, T.puffR, T.puffDur, T.puffDaze, true);
+  }
 }
 
 // The wall of rock behind a stage boss: it sinks once the boss is dead.

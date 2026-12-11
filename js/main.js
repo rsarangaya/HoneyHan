@@ -165,10 +165,13 @@ function loadFloor(n, c) {
   player.props = world.blockers;
   squad.reset();
   prisonerWalk = null;
-  shots.length = 0; if (projectiles) projectiles.clear(); if (bossFx) bossFx.clear();
+  shots.length = 0; if (projectiles) projectiles.clear(); clearHazards();
   window.renderStats = world.stats;
   floorBanner(n);
 }
+
+// Nothing left burning, spilt or frozen follows you to another floor.
+function clearHazards() { if (bossFx) bossFx.clear(); clearBombs(); player.slipT = 0; }
 
 const bossFloorAt = n => stageNum === FINAL_STAGE || n === MAX_FLOOR;
 
@@ -218,10 +221,16 @@ function generateAndEnter(n, arrive) {
 
   squad.reset();
   prisonerWalk = null;
-  shots.length = 0; if (projectiles) projectiles.clear(); if (bossFx) bossFx.clear();
+  shots.length = 0; if (projectiles) projectiles.clear(); clearHazards();
   enemies = floor.enemies.map(s => new Enemy(s, floor, stage, theme, squad));
   Enemy.all = enemies;      // js/boss.js counts a boss's live minions through this
   for (const e of enemies) stage.scene.add(e.mesh);
+  for (const o of world.propObjs) if (o.p.mimic) {          // a flagged chest is a dormant mimic, standing where the chest would
+    const p = o.p, e = new Enemy({ x: p.x, y: p.y, route: [{ x: p.x, y: p.y }], seed: p.seed, type: 'mimic', tier: p.tier | 0 }, floor, stage, theme, squad);
+    e.x = e.post.x = o.x; e.z = e.post.z = o.z; e.yaw = e.post.yaw = o.yaw + Math.PI;
+    e.route = [{ x: o.x, z: o.z }]; e.ri = 0; e.propObj = o; o.mimic = e;
+    enemies.push(e); stage.scene.add(e.mesh); e.sync(0);
+  }
 
   // A stage arena rebuilt after its boss already fell has no boss in it.
   if (floor.boss && stageNum !== FINAL_STAGE && bossDead[stageNum]) {
@@ -233,7 +242,7 @@ function generateAndEnter(n, arrive) {
   setupShop();
 
   explored = new Uint8Array(floor.w * floor.h);
-  baseGuards = enemies.length;
+  baseGuards = enemies.filter(e => !e.T.mimic).length;
   respawnT = n >= 3 && !floor.boss ? 40 + Math.random() * 35 : Infinity;
 
   if (arrive) arriveBy(arrive); else player.place(floor);
@@ -364,6 +373,12 @@ const inSafeRoom = () => {
 function updateCombat(dt) {
   inSafe = inSafeRoom();
   player.speedMul = (dev.on ? 5 : 1) * (inv.buffs.swift > 0 ? 1.35 : 1) * pst.moveMul();
+  if (!inSafe) {                                  // boss ground hazards: ale slows, flames burn
+    player.speedMul *= bossPuddleMul(player.x, player.z);
+    if (bossFlameAt(player.x, player.z)) flameBurn();
+  }
+  if (bossLaneAt(player.x, player.z)) player.slipT = 0.6;     // on ice, and for a moment after leaving it
+  else if (player.slipT > 0) player.slipT -= dt;
   updateUpkeep(dt);
   player.noiseBonus = inv.armorNoise();
   player.noiseMul = PD.noiseMul; player.crouchNoise = PD.crouchNoise; player.senseMul = PD.senseMul;
@@ -426,10 +441,13 @@ function bossDefeated(e) {
 }
 
 function makeCorpse(e, sneak) {
+  if (e.corpseDone) return;                                          // a blast can reach an enemy that is already down
+  e.corpseDone = true;
   awardKill(e, sneak);
+  onEnemyDeath(e);                                                   // spores, a dropped bomb: summons too (js/game/hazards.js)
   if (e.minion || e.isAlly) return;
-  squad.corpses.push({ x: e.x, z: e.z });
-  const left = rollLoot('corpse', effFloor(), makeRng(e.seed), sneak ? 0.15 : 0, e.gear, e.type);
+  if (!e.T.mimic) squad.corpses.push({ x: e.x, z: e.z });                // a broken chest does not alarm the guards
+  const left = e.T.mimic ? mimicLoot(e) : rollLoot('corpse', effFloor(), makeRng(e.seed), sneak ? 0.15 : 0, e.gear, e.type);
   if (e.loot) left.push({ type: 'gold', n: e.loot });                 // stolen gold
   if (e.carry) left.push(e.carry);                                    // the cell key a quest guard carries
   if (!left.length) return;
@@ -437,6 +455,15 @@ function makeCorpse(e, sneak) {
     p: { kind: 'corpse', x: Math.floor(e.x / TILE), y: Math.floor(e.z / TILE), opened: false, seed: e.seed, left },
     x: e.x, z: e.z, r: 0, bone: 0,
   });
+}
+
+// A dead mimic pays out like a chest one grade better, with gear guaranteed.
+function mimicLoot(e) {
+  const rng = makeRng((e.seed ^ 0x31c1c) >>> 0), t = Math.min(4, (e.spec.tier | 0) + 1);
+  const left = rollLoot('chest', effFloor(), rng, 0, [], undefined, t);
+  if (!left.some(d => d.type === 'weapon' || d.type === 'armor' || d.type === 'shield'))
+    left.push(rollEquipment(effFloor(), rng, { boost: t >= 3 ? 1 : 0, minTier: t >= 2 ? t - 1 : 0 }));
+  return left;
 }
 
 const shake = { t: 0, dur: 0.32, mag: 0 };
@@ -553,6 +580,7 @@ function reveal() {
 function discoverEnemiesInView() {
   const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
   for (const e of enemies) {
+    if (e.dormant && e.T.mimic) continue;                    // not recorded until it shows itself
     const dx = e.x - player.x, dz = e.z - player.z, d = Math.hypot(dx, dz);
     if (d > 16 || (dx * fx + dz * fz) / (d || 1) < 0.5 || !hasLOS(floor, player.x, player.z, e.x, e.z)) continue;
     if (e.boss) discover('boss:' + e.def.id, (e.def && e.def.name) || 'Boss');
@@ -565,7 +593,7 @@ function updateRespawn(dt) {
   respawnT -= dt;
   if (respawnT > 0) return;
   respawnT = 40 + Math.random() * 35;
-  if (enemies.filter(e => !e.dead).length >= Math.ceil(baseGuards * 1.4)) return;
+  if (enemies.filter(e => !e.dead && !e.T.mimic).length >= Math.ceil(baseGuards * 1.4)) return;
   const open = floor.rooms.filter(r => !r.locked);
   const homes = open.filter(r => r !== floor.rooms[0]
     && Math.hypot((r.cx + 0.5) * TILE - player.x, (r.cy + 0.5) * TILE - player.z) > 26
@@ -696,6 +724,7 @@ function frameBody(now) {
     updateCombat(dt);
     updateRespawn(dt);
     updateStones(dt);
+    updateHazards(dt);              // before the shots: updateShots uploads the buffer the bombs are drawn in
     updateShots(dt);
     if (bossFx) bossFx.update(dt);
     world.bones.update(dt);
@@ -726,10 +755,15 @@ function frameBody(now) {
           const a = e.yaw + (o.fan || 0), d = 14;
           tx = e.x - Math.sin(a) * d; tz = e.z - Math.cos(a) * d;
         }
-        fireShot({ x: sx, y: sy, z: sz },
-                 PROJ_KINDS[o.kind] ? o.kind : 'hex', o.speed || 14,
-                 tx, sy - 0.1, tz, e,
-                 TUNE.enemyDmg * (e.dmgMul || 1) * (o.dmg || 1));
+        const from = { x: sx, y: sy, z: sz }, kind = PROJ_KINDS[o.kind] ? o.kind : 'hex';
+        const dmg = TUNE.enemyDmg * (e.dmgMul || 1) * (o.dmg || 1);
+        if (o.time) {                            // a fireball: onto its ring, `time` s from now
+          fireShot(from, kind, 0, tx, 0.05, tz, e, dmg, { time: o.time, grav: 5, mv: o.mv, ring: o.ring });
+        } else if (o.mv && o.mv.puddle) {        // a bottle: lobbed to the floor at your range
+          const d = Math.hypot(player.x - sx, player.z - sz), a = e.yaw + (o.fan || 0);
+          fireShot(from, kind, 0, e.x - Math.sin(a) * d, 0.05, e.z - Math.cos(a) * d, e, dmg,
+                   { time: Math.max(0.3, d / (o.speed || 12)), grav: 6, mv: o.mv });
+        } else fireShot(from, kind, o.speed || 14, tx, sy - 0.1, tz, e, dmg, { mv: o.mv });
         return true;
       },
     };

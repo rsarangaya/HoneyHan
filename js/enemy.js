@@ -126,9 +126,12 @@ class Squad {
     for (const e of enemies) {
       if (e === from || e.dead || e.dormant) continue;
       const d = Math.hypot(e.x - x, e.z - z);
-      const reach = SHOUT_R * (hasLOS(floor, e.x, e.z, from.x, from.z) ? 1 : 0.6);
+      // `shout` is the caller's own voice: a captain carries three times as far.
+      const reach = SHOUT_R * (from.T ? from.T.shout : 1) * (hasLOS(floor, e.x, e.z, from.x, from.z) ? 1 : 0.6);
       if (d > reach) continue;
       e.hear(x, z, hard ? 0.95 : 0.6);
+      // ...and its full bellow (not a mere "what was that?") turns everyone in earshot alerted.
+      if (hard && from.T && from.T.callAll && !(e.sleepT > 0)) { e.belief = { x, z }; e.set('alert'); }
     }
   }
   // Which guards are allowed to press in. Everyone else circles.
@@ -226,6 +229,9 @@ class Enemy {
     // not look around, and nothing it does gives it away until it moves.
     this.ambush = T.ambush || 0;
     if (this.ambush) { this.dormant = true; this.state = 'post'; }
+    // A mimic is a chest until it is searched or hit (wake). windOvr / spring: the free first bite. propObj: the chest it stands in for.
+    if (T.mimic) { this.dormant = true; this.state = 'post'; }
+    this.windOvr = 0; this.spring = false; this.propObj = null;
 
     const hpBase = this.boss ? TUNE.bossHp : TUNE.enemyHp;
     // Depth scaling: a floor-1 guard and a stage-4 guard are the same type
@@ -246,6 +252,8 @@ class Enemy {
     this.foe = null; this.isAlly = this.type === 'ally'; this.noMarker = !!spec.npc || this.isAlly;
     this.carry = spec.carry || null; this.name = spec.mini ? spec.mini.name : null;
     this.loot = 0; this.fleeT = 0; this.fleeTo = null;
+    // bomb goblins: seconds left on the fuse (-1 = not lit yet)
+    this.fuse = -1; this.exploded = false; this.chained = false;
 
     this.build(stage, theme);
   }
@@ -293,6 +301,7 @@ class Enemy {
     // are the same height. Anything non-zero is the type's own fixed size.
     this.scale = this.boss ? BOSS_SCALE : (T.scale || 0.92 + rg() * 0.2);
     const b = new Batch(2048);
+    if (T.model === 'mimic') return this.buildMimic(b, stage, st);
 
     // ---- creatures that are not goblin-shaped --------------------------
     // A quadruped or a floater is a different body on the same seven bones
@@ -414,6 +423,8 @@ class Enemy {
       b.box(0.2, 0.16, 0.2, st.skin, dark, ox, 0.73, -0.02);                 // fist
       b.wedge(0.22, 0.11, 0.23, 0.85, st.leather, leather, ox, 0.88, -0.02); // bracer
       if (bi === 3 && rg() < 0.3) { b.wedge(0.06, 0.46, 0.46, 0.8, st.leather, leather, ox - 0.14, 0.98, -0.16); b.box(0.07, 0.1, 0.1, st.iron, metal, ox - 0.17, 0.98, -0.16); }
+      // a bomb goblin hugs its round black bomb in the off hand, the spark above it
+      if (bi === 3 && T.bomb) { b.blob(0.15, st.iron, rgb(0x151515), ox, 0.62, -0.12); b.blob(0.05, st.flameHot, rgb(0xffa030), ox, 0.8, -0.12); }
     }
 
     // --- bone 6: the weapon, follows the right hand
@@ -444,6 +455,34 @@ class Enemy {
       b.bone_(0);
     }
 
+    return this.finishMesh(b, stage);
+  }
+
+  // The mimic: the chest of drawProp (js/model/props.js) turned to face -z, plus a tongue and teeth.
+  // Bones: 1 body, 2 lid, 3 upper teeth (ride the lid), 6 lower teeth and mouth.
+  buildMimic(b, stage, st) {
+    this.rig = 'mimic'; this.quad = true;          // aimed at like an animal: quadZone over T.height
+    this.gear = []; this.resist = { head: 1, body: 1, legs: 1 };
+    this.weaponKind = 'mace'; this.spdRoll = WSTATS.mace.spd;
+    this.mt = 0; this.lid = 0.08; this.lunge = 0;
+    const look = CHEST_LOOK[this.spec.tier | 0] || CHEST_LOOK[0];
+    const [body, lidc, trim] = look.map(h => rgb(h));
+    const iron = rgb(0x2a2a30), tooth = rgb(0xf0ead0), pink = rgb(0xc8506a);
+    b.bone_(1);
+    b.box(1.0, 0.5, 0.65, st.plank, body, 0, 0.25, 0);
+    for (const s of [-1, 1]) b.box(0.12, 0.62, 0.7, st.gold, trim, s * 0.3, 0.3, 0);
+    b.box(0.14, 0.14, 0.05, st.gold, trim, 0, 0.5, -0.34);
+    b.box(0.4, 0.03, 0.06, st.cloth, pink, 0, 0.49, -0.327);       // the tell: a tongue edge at the seam
+    b.bone_(2);
+    b.box(1.04, 0.18, 0.69, st.plank, lidc, 0, 0.59, 0);
+    b.box(1.06, 0.05, 0.1, st.iron, iron, 0, 0.69, 0);
+    b.bone_(3);
+    for (let i = 0; i < 6; i++) b.box(0.06, 0.12, 0.04, st.bone, tooth, -0.38 + i * 0.152, 0.45, -0.32);
+    b.bone_(6);
+    for (let i = 0; i < 6; i++) b.box(0.06, 0.12, 0.04, st.bone, tooth, -0.31 + i * 0.152, 0.55, -0.3);
+    b.box(0.34, 0.04, 0.3, st.cloth, pink, 0, 0.5, -0.27);           // the tongue
+    b.bone_(0);
+    this.markerY = 1.3;
     return this.finishMesh(b, stage);
   }
 
@@ -484,6 +523,7 @@ class Enemy {
     if (player.sprinting) range *= 1.2;
     range *= 1 + this.squad.alarm * 0.3;
     range *= player.senseMul || 1;
+    if (this.st.has('daze')) range *= 0.5;            // spore clouds: a dazed guard sees half as far
 
     // Smell ignores both the cone and the dark. A wolf that cannot see you at
     // all still knows roughly where you are, which is what makes the handler
@@ -540,6 +580,7 @@ class Enemy {
     if (this.state === state) return;
     this.state = state; this.wait = 0; this.lookT = 0; this.rp = 0;
     if (state === 'alert') { this.aware = 1; this.confidence = 1; this.atkCd = 0.45; }
+    if (state === 'alert' && this.T.bomb && this.fuse < 0) this.fuse = BOMB.fuse;   // a bomb goblin lights up when it is alerted
     if (state === 'search') { this.searchT = TUNE.searchTime; this.buildSearchPlan(); }
   }
 
@@ -619,7 +660,7 @@ class Enemy {
   // a wolf is fast and short-reaching and a brute is slow and heavy without a
   // single branch on what kind of creature this is.
   get atkSpd() { return TUNE.enemyAtkSpd * this.spdRoll; }
-  get windTime() { return TUNE.windup / Math.sqrt(this.atkSpd) * (this.boss ? 1.35 : 1) * this.T.windMul; }
+  get windTime() { return this.windOvr || TUNE.windup /Math.sqrt(this.atkSpd) * (this.boss ? 1.35 : 1) * this.T.windMul; }
   // Every field the table normalises is a MULTIPLIER on the goblin's number,
   // defaulting to 1, so the plain guard is the baseline by construction and a
   // missing field can never mean "zero reach".
@@ -652,7 +693,20 @@ class Enemy {
 
   lookAround(dt) { this.lookT += dt; this.yaw += Math.cos(this.lookT * 2.0) * 1.5 * dt; }
 
+  // A mimic shows itself: you searched it (bite, the free first strike) or something hit it. The chest it
+  // stood for stops being a chest and stops being an obstacle.
+  wake(bite, p) {
+    if (!this.T.mimic || !this.dormant) return;
+    this.dormant = false; this.sleepT = 0;
+    const o = this.propObj;
+    if (o) { o.p.opened = true; o.r = 0; if (o.solid) o.solid.r = 0; }
+    if (p) this.belief = { x: p.x, z: p.z };
+    this.set('alert');
+    if (bite) { this.winding = true; this.windT = 0; this.zone = 'body'; this.windOvr = MIMIC.springWind; this.spring = true; this.atkCd = 0; }
+  }
+
   hurt(dmg, player) {
+    if (this.T.mimic && this.dormant) this.wake(false, player);   // first, so a killing blow also retires the chest
     if (this.foe && player && !player.T) this.foe = null;   // you hit it: it turns back to you
     this.hp -= dmg; this.hitT = 0.16; this.sleepT = 0;
     if (this.hp <= 0) { this.dead = true; this.winding = false; return true; }
@@ -684,6 +738,8 @@ class Enemy {
     if (this.st.has('stun') || this.st.has('freeze')) { this.winding = false; this.stun = Math.max(this.stun, dt); }
 
     if (this.sleepT > 0) { this.sleepT -= dt; this.aware = 0; this.seen = false; this.sync(dt); return null; }
+    if (this.T.mimic && this.dormant) { this.sync(dt); return null; }   // a chest until it is searched or hit
+    if (this.fuse > 0 && (this.fuse -= dt) <= 0) { this.blow(); return null; }   // the fuse burns whatever else it is doing (but not while asleep)
     if (this.foe && (this.foe.dead || this.foe.floor !== this.floor)) this.foe = null;
     if (this.rageT > 0 || this.foe) {
       if (this.stun > 0) { this.stun -= dt; this.sync(dt); return null; }
@@ -783,6 +839,7 @@ class Enemy {
       }
       case 'alert': {
         if (this.T.fleer) { this.updateFleer(dt, player); break; }
+        if (this.T.bomb) { this.updateBomber(dt, dist, los, enemies); break; }
         // A boss hands the whole state off to its move list. It still had its
         // senses run above, so it sees and hears exactly as a guard does; what
         // changes is that it picks a named move out of its definition instead
@@ -795,14 +852,15 @@ class Enemy {
           if (this.windT >= this.windTime + STRIKE_T) {
             this.winding = false; this.atkCd = this.cooldown;
             noise.emit(this.x, this.z, CLASH_R, this);
-            if (dist <= this.reach + 0.5) attack = this.zone;
+            if (dist <= (this.spring ? MIMIC.springReach : this.reach + 0.5)) attack = this.zone;
+            this.spring = false; this.windOvr = 0;
             this.strafe = this.rng() < 0.5 ? 1 : -1;      // reposition after every swing
             this.strafeT = 0.5;
           }
           break;
         }
 
-        const pressing = this.boss || this.squad.engaged.includes(this);
+        const pressing = this.boss || this.T.mimic || this.squad.engaged.includes(this);   // a mimic never leaves to circle
         if (!this.seen && this.confidence <= 0) this.lostT += dt;
         else this.lostT = Math.max(0, this.lostT - dt);
 
@@ -856,7 +914,7 @@ class Enemy {
             if (!Player.prototype.blocked.call(collider, this.floor, nx, nz)) { this.x = nx; this.z = nz; }
             this.walkT += Math.abs(sp) * dt * 5;
           }
-          if (dist < this.reach && los && this.atkCd <= 0) { this.winding = true; this.windT = 0; this.zone = pickZone(this.T.zones, this.rng); }
+          if (dist < this.reach && los && this.atkCd <= 0) { this.winding = true; this.windT = 0; this.zone = pickZone(this.T.zones, this.rng); this.windOvr = 0; this.spring = false; }   // (a parried spring leaves them set)
         } else {
           // circling: hold a flank slot and wait for a turn to come in
           const a = this.squad.slots.get(this) ?? Math.atan2(this.z - player.z, this.x - player.x);
@@ -888,6 +946,24 @@ class Enemy {
     return attack;
   }
 
+  // ---- bomb goblins ------------------------------------------------------
+  // Rush where you were last seen and blow up on reaching you (or when the
+  // fuse ends, see update).
+  updateBomber(dt, dist, los, enemies) {
+    if (this.seen && los && dist < BOMB.trigger) { this.blow(); return; }
+    if (this.goTo(this.last.x, this.last.z, this.chase, dt, enemies) < 0.8 && !this.seen) this.lostT += dt;
+    if (!this.seen) this.lostT += dt * 0.5;
+    if (this.lostT > 3) { this.aware = 0.6; this.set('search'); }
+  }
+
+  // It goes off: no body, no loot and no XP. The blast is js/game/hazards.js.
+  blow() {
+    if (this.exploded || this.dead) return;
+    this.exploded = this.dead = this.gone = this.corpseDone = true;
+    this.winding = false; this.mesh.visible = false;
+    if (Enemy.explode) Enemy.explode(this);
+  }
+
   // ---- animation --------------------------------------------------------
   sync(dt, camera) {
     const m = this.mesh;
@@ -895,7 +971,7 @@ class Enemy {
     m.rotation.y = this.yaw;
 
     if (this.dead) {
-      const k = Math.min(1, this.deadT / 0.45);
+      const k = this.rig === 'mimic' ? 0 : Math.min(1, this.deadT / 0.45);   // a dead chest does not topple
       m.rotation.x = k * Math.PI / 2 * 0.98;
       m.position.y = k * 0.2 * this.scale;
       this.markerAlpha = 0;
@@ -955,6 +1031,25 @@ class Enemy {
       // only way of telegraphing a bite.
       const lunge = this.winding ? Math.min(1, this.windT / Math.max(0.01, this.windTime)) : 0;
       B[6].copy(T(0, bob - lunge * h * 0.12, -lunge * h * 0.16).multiply(pivot(0, h * 0.8, 0, lunge * 0.5, 0, 0)));
+    } else if (this.rig === 'mimic') {
+      // A positive lid angle lifts the front edge (hinge at the back, front is -z). lunge is along +z: back, then in.
+      this.mt += dt;
+      let lid = 0.35 + 0.07 * Math.sin(this.mt * 6), lunge = 0, snap = false;      // awake: the mouth gapes
+      if (dead) lid = 1.0;
+      else if (this.dormant) lid = 0.08 + 0.035 * Math.sin(this.mt * 2.1 + this.seed);   // the tell: ajar and breathing
+      else if (this.stun > 0) lid = 0.15;
+      else if (this.winding) {
+        const w = this.windTime;
+        if (this.windT < w) { const k = easeInOut(Math.min(1, this.windT / (w * 0.85))); lid = 0.35 + 0.85 * k; lunge = 0.12 * k; }
+        else { lid = 0; lunge = -0.35; snap = true; }
+      }
+      const k = snap || dead || this.dormant ? 1 : 1 - Math.exp(-14 * dt);
+      this.lid += (lid - this.lid) * k; this.lunge += (lunge - this.lunge) * k;
+      const awake = dead || !this.dormant;
+      B[1].makeTranslation(0, 0, this.lunge);
+      B[2].copy(B[1]).multiply(pivot(0, 0.5, 0.325, this.lid, 0, 0));
+      if (awake) { B[3].copy(B[2]); B[6].copy(B[1]); } else { B[3].makeScale(0, 0, 0); B[6].makeScale(0, 0, 0); }   // no teeth on a "chest"
+      B[4].identity(); B[5].identity();
     } else if (this.rig === 'float') {
       // Nothing holds it up, so the bob is the whole performance: the body
       // rises and falls and the covers beat slightly out of phase with it.
@@ -984,13 +1079,17 @@ class Enemy {
       const want = Math.atan2(camera.position.x - this.x, camera.position.z - this.z) - this.yaw;
       B[7].copy(pivot(0, this.markerY || 2.2, 0, 0, want, 0));
     }
+    // a faded marker is still drawn, as a black lozenge: over a "chest" that would give the mimic away
+    if (this.markerAlpha < 0.02) B[7].makeScale(0, 0, 0);
     const alerted = this.state === 'alert';
     const col = alerted ? [1.0, 0.22, 0.18] : this.state === 'search' ? [1.0, 0.54, 0.16] : [1.0, 0.82, 0.22];
     const a = this.markerAlpha * (alerted ? 1 : 0.35 + 0.65 * this.aware);
     this.tints[7].set(col[0] * a, col[1] * a, col[2] * a, a);
 
     // hit flash rides on the tint of every body bone, no material swap
-    const f = this.hitT > 0 ? 1 : 0;
+    // A bomb goblin about to go off flickers the same red (not a dead one: its fuse is frozen).
+    const warn = !dead && this.fuse > 0 && this.fuse < BOMB.warn && ((this.fuse * 14) | 0) % 2 === 0;
+    const f = this.hitT > 0 || warn ? 1 : 0;
     const nb = this.rig === 'boss' ? this.body.nb : 7;   // a boss body uses slots past 7 (7 stays the marker)
     const s = dead ? null : STATUS_TINT.find(t => this.st.has(t[0]));   // frozen, burning and the rest show on the body
     const [tr, tg, tb] = s ? s[1] : [1, 1, 1];

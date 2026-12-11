@@ -283,19 +283,29 @@ function playRage(it) {
 // ---------------------------------------------------------------------------
 const MAX_STUCK = 14;                 // recoverable arrows lying about (the pool is shared with live shots)
 
-function fireShot(from, kind, speed, tx, ty, tz, owner, dmg) {
+// opt: time (seconds in the air: an exact lob onto the target, `speed` ignored),
+// grav (overrides the kind's), mv (the boss move that threw it), ring (index of
+// a fireball's landing ring).
+function fireShot(from, kind, speed, tx, ty, tz, owner, dmg, opt = {}) {
   if (!projectiles) projectiles = buildProjectiles(stage);
   const K = PROJ_KINDS[kind] || PROJ_KINDS.arrow;
   const sy = from.y !== undefined ? from.y : 1.25;
+  const g = opt.grav ?? K.grav;
   let vx = tx - from.x, vy = ty - sy, vz = tz - from.z;
-  const d = Math.hypot(vx, vy, vz) || 1;
-  // Lead the drop: lift the launch by roughly what gravity takes back in flight.
-  const tof = d / speed;
-  vy += 0.5 * K.grav * tof * tof;
-  const n = Math.hypot(vx, vy, vz) || 1;
+  if (opt.time) {                       // ballistic: lands on the target `time` s from now
+    const t = opt.time;
+    vx /= t; vz /= t; vy = (vy + 0.5 * g * t * t) / t;
+  } else {
+    const d = Math.hypot(vx, vy, vz) || 1;
+    // Lead the drop: lift the launch by roughly what gravity takes back in flight.
+    const tof = d / speed;
+    vy += 0.5 * g * tof * tof;
+    const k = speed / (Math.hypot(vx, vy, vz) || 1);
+    vx *= k; vy *= k; vz *= k;
+  }
   shots.push({ slot: projectiles.take(kind), kind, x: from.x, y: sy, z: from.z,
-               vx: vx / n * speed, vy: vy / n * speed, vz: vz / n * speed, gravity: K.grav, owner, dmg, life: 4 });
-  Sfx.play(kind === 'arrow' || kind === 'bolt' ? 'bow' : 'wand_' + (kind === 'hex' ? 'sleep' : kind === 'spore' ? 'frost' : kind), 0.8);
+               vx, vy, vz, gravity: g, owner, dmg, life: 4, mv: opt.mv || null, ring: opt.ring ?? -1 });
+  Sfx.play(kind === 'arrow' || kind === 'bolt' ? 'bow' : kind === 'bottle' ? 'swing' : 'wand_' + (kind === 'hex' ? 'sleep' : kind === 'spore' ? 'frost' : kind), 0.8);
   loud(4);
 }
 
@@ -327,29 +337,56 @@ function updateShots(dt) {
     if (hit) {
       if (a.wand) { if (hit.type === 'hit') applyWand(a.wand, hit.e); }
       else {
-        if (hit.type === 'player') enemyShotHit(a);
+        if (a.ring >= 0) { if (hit.type === 'ground' || hit.type === 'player') fireBurst(a); }     // a fireball hurts with its burst, not itself
+        else if (a.mv && a.mv.puddle && hit.type === 'ground') bottleLand(a);
+        else if (hit.type === 'player') { enemyShotHit(a); if (a.mv && a.mv.puddle) bossPuddleAdd(a.x, a.z, a.mv); }
         else if (hit.type === 'ally') hit.e.hurt(a.dmg, a.owner);
         else if (hit.type === 'hit') dealHit(hit.e, hit.zone, a.dmg, a.w, 0);
         pending.push({ x: a.x, z: a.z, r: BOW.impactNoise, src: null });
         if (a.owner === 'player') keep = stickArrow(a, hit.type === 'hit');
       }
+      if (a.ring >= 0) bossTeleOff(a.ring);
       if (!keep) { projectiles.free(a.slot); shots.splice(i, 1); }
       continue;
     }
-    if (a.life <= 0) { projectiles.free(a.slot); shots.splice(i, 1); continue; }
+    if (a.life <= 0) { if (a.ring >= 0) bossTeleOff(a.ring); projectiles.free(a.slot); shots.splice(i, 1); continue; }
     projectiles.place(a.slot, a.x, a.y, a.z, a.vx, a.vy, a.vz);
   }
   projectiles.flush();
 }
 
-// Arrows and bolts can be blocked or parried; spells cannot.
+// A fireball landing (the Cinder Wyrm's volley): the ground burns there a
+// moment, and anyone within the ring is hit.
+function fireBurst(a) {
+  const mv = a.mv;
+  bossFlameAdd(a.x, a.z, mv.r * 0.6, 1.5);
+  if (inSafe || cb.iframe > 0 || a.owner.dead || Math.hypot(a.x - player.x, a.z - player.z) > mv.r + player.radius) return;
+  damage(a.dmg * (1 - inv.armorRed('body')), a);
+  if (mv.status) addStatus(mv.status, mv.statusDur);
+}
+
+// A bottle that reached the floor: it leaves an ale puddle, and anyone within
+// its splash radius is hit as by the bottle itself (blockable).
+function bottleLand(a) {
+  bossPuddleAdd(a.x, a.z, a.mv);
+  if (Math.hypot(a.x - player.x, a.z - player.z) <= a.mv.splash + player.radius) enemyShotHit(a);
+}
+
+// Standing in burning ground: bleed, refreshed while you stay.
+function flameBurn() {
+  if (!pst.has('bleed')) { discover('status:bleed', STATUS.bleed.name); addLog('Burning: Bleed!', 'bad'); }
+  pst.apply('bleed', 3);
+}
+
+// Arrows, bolts, darts and bottles can be blocked; spells cannot.
 function enemyShotHit(a) {
   if (inSafe || cb.iframe > 0) return;
-  const solid = a.kind === 'arrow' || a.kind === 'bolt' || a.kind === 'dart';
+  const solid = a.kind === 'arrow' || a.kind === 'bolt' || a.kind === 'dart' || a.kind === 'bottle';
   const facing = (a.vx * -Math.sin(player.yaw) + a.vz * -Math.cos(player.yaw)) < 0;
   if (solid && cb.block && facing) {
     const bs = blockStats();
     if (bs.cost > 0 && (cb.stamina >= bs.cost || dev.on)) { spend(bs.cost); HUD.mark('ARROW BLOCKED', '#cfe'); loud(5); return; }
   }
   damage(a.dmg * ZONE_MUL.body * (1 - inv.armorRed('body')), { x: a.x - a.vx, z: a.z - a.vz });
+  if (a.mv && a.mv.status) addStatus(a.mv.status, a.mv.statusDur);
 }

@@ -2,8 +2,9 @@
 
 Last updated: 2026-12-11
 
-**Where it stands:** Phases 1–7 and 5b are complete. Quests, wands, the shop and
-progression are playable. What remains is the theme stealth mechanics, co-op and art.
+**Where it stands:** Phases 1–7 and 5b are complete, and the hazards and enemy tricks
+that were drawn but did nothing now work. What remains is the theme stealth mechanics,
+co-op and art.
 
 See [PLANS.md](PLANS.md) for the plan and [PORT-PLAN.md](PORT-PLAN.md) for the
 system-by-system analysis.
@@ -16,7 +17,7 @@ system-by-system analysis.
 |---|---|---|
 | `HoneyHan-main/` | Stale copy of the repo's `main` branch, 11 JS files | **Reference only. Not the source.** |
 | `HoneyHan-upgrades/` | The real source: the `upgrades` branch, 27 JS files, ~12,065 lines | Port *from* this |
-| `HoneyHan-Reforged/` | The rewrite being re-baselined, 42 loaded scripts | Port *into* this |
+| `HoneyHan-Reforged/` | The rewrite being re-baselined, 43 loaded scripts | Port *into* this |
 
 ---
 
@@ -26,6 +27,12 @@ Each of these was actually run and the result observed.
 
 - **Syntax.** `node --check` passes on every JS file, 0 failures. No top-level name
   is declared twice across the 42 loaded scripts.
+- **Hazards and enemy tricks, in the browser** (seed 7, `frameBody`-driven,
+  `programs: 2`): boss flames burn, the Frost Giant's ice lane slides, bottles leave
+  slowing ale puddles, fireballs land in their rings; puffers burst into clouds, bomb
+  goblins rush or drop their bomb, spore doors puff, boss summons arrive; mimics sit
+  disguised, bite when searched and drop gear. 25 floors over 5 stages afterwards: 0
+  errors.
 - **Phase 7, in the browser** (seed 7, `frameBody`-driven, `window.__errs` empty,
   `programs: 2`):
   - Quests: all six were built and driven (mini-boss, shrine, wanted guard, sack
@@ -82,6 +89,10 @@ Each of these was actually run and the result observed.
 
 ## Not verified
 
+- **Hazards and enemy tricks by hand.** All driven from script. Not checked: the boom
+  sound, blocking a bottle with the shield, a blast killing a boss, bombs chaining,
+  blasts and clouds on a recruited ally, the Warden's Spore Lob through its own move
+  and the Frost Giant's Freeze after the lane became ice (the lane was added directly).
 - **Dressing in play.** Not walked through by a person: collision with the newly
   solid furniture, how it reads under real floor lighting, and some small or hanging
   kinds (lantern, festoon, vines, stalactites, icicles, keg detail) up close.
@@ -115,7 +126,8 @@ Each of these was actually run and the result observed.
 | **Theme mechanics** | `main.js` runs none of them: water, moonlight/shade, brush, ice, crowd, bells, runes, library moving shelves. Their floor art is drawn (moving shelves excepted). |
 | **Dressing left out** | The rune circle's pulse and mist, the final arena's open sky, light-shaft beams. |
 | **See-through effects** | One opaque material, so water, ice, ice door, moonlight and shade are solid shapes. |
-| **Left out of Phase 7** | Mimic chests, bomb goblins' bombs, loot scattered on the floor (it stays in the body), knockback, boss weak-point windows, floating names over named enemies. |
+| **Left out** | Loot scattered on the floor (it stays in the body), knockback (so the fireball does not push you), boss weak-point windows, floating names over named enemies, the Trained Boar's charge. |
+| **Boss melee numbers** | Melee ignores the move's `dmg` and the enemy's `hitMul` (`resolveEnemyAttack` reads neither). Not yet balanced. |
 | **Co-op** | `js/net/coop.js` is an unadapted verbatim copy, 920 lines, never started from `main.js` (0 references). |
 | **Unused files** | `js/` still holds pre-`core/` copies (`combat.js`, `gen.js`, `loot.js`, `player.js`, …) that `index.html` does not load. |
 | **Art** | Contact shadows and the surface-detail fix were approved before the re-baseline and never built. |
@@ -154,7 +166,8 @@ Worth knowing before touching it again.
   at the top and bottom. Minor, left as is.
 - **Boss model items not ported:** Lich Bookmark fade dropped (no per-boss
   opacity); `tagY`, `iconY`, `shadow`, `flyShadow` not ported.
-- **Marker bar renders as a dark block when `markerAlpha` is 0** (cave goblin too).
+- **A zero colour is not invisible.** The one material is opaque, so an unlit part
+  draws black; hide it by zero-scaling its bone (the awareness marker does this).
 - **`preview_eval` times out when the Browser pane is hidden** — `rAF` does not fire.
   Drive the loop manually with `frameBody(t)` and synthetic timestamps instead; it is
   also more deterministic.
@@ -166,7 +179,8 @@ codebase. `player.update` received unclamped `dt`, so a backgrounded tab could f
 the player through a wall in one step. `discoverItem` was called from two files but
 defined in none. Bloom was a texture feedback loop producing pure black. Plus
 the boss safe room never opening (so a boss floor's stairs could not be reached,
-fixed in Phase 7), `BOSS_SCALE`, `BOSS_TELE_MAT`, `gameRng`, `Enemy.all`, `PD`, a `pickZone` signature
+fixed in Phase 7), every chest lid drawn on the floor in front of its chest, a black
+marker shape over every unaware enemy and corpse, `BOSS_SCALE`, `BOSS_TELE_MAT`, `gameRng`, `Enemy.all`, `PD`, a `pickZone` signature
 mismatch, and statuses that were ported but never attached to anything.
 
 ---

@@ -97,12 +97,17 @@ function placeTile(b, tx, ty, yaw, shift) {
 // ---------------------------------------------------------------------------
 //  Lootable props
 // ---------------------------------------------------------------------------
+// Where a prop stands and which way it faces (its front is its local +z).
+function propPlace(p) {
+  const shift = p.kind === 'rubble' ? 0.3 : (EDGE_SHIFT[p.kind] || 0);
+  const yaw = p.yaw !== undefined ? p.yaw : (p.seed % 4) * Math.PI / 2;
+  return { x: (p.x + 0.5) * TILE - Math.sin(yaw) * shift, z: (p.y + 0.5) * TILE - Math.cos(yaw) * shift, yaw, shift };
+}
 // Returns { x, z, r, bone } ; `bone` is the lid's bone index, or 0.
 function drawProp(b, p, theme, bones) {
   const st = styles(), P = palette(theme);
   const rng = makeRng(p.seed);
-  const shift = p.kind === 'rubble' ? 0.3 : (EDGE_SHIFT[p.kind] || 0);
-  const yaw = p.yaw !== undefined ? p.yaw : (p.seed % 4) * Math.PI / 2;
+  const { yaw, shift } = propPlace(p);
   const pos = placeTile(b, p.x, p.y, yaw, shift);
   let bone = 0;
 
@@ -123,8 +128,8 @@ function drawProp(b, p, theme, bones) {
       // the lid gets its own bone so it can swing open without a new draw call
       bone = bones.alloc(pos.x, 0, pos.z, yaw, { hinge: [0, 0.5 * s, -0.325 * s], max: -1.2 });
       b.bone_(bone);
-      b.box(1.04 * s, 0.18 * s, 0.69 * s, st.plank, lidc, 0, 0.09 * s, 0.325 * s);
-      b.box(1.06 * s, 0.05 * s, 0.1 * s, st.iron, P.iron, 0, 0.19 * s, 0.325 * s);
+      b.box(1.04 * s, 0.18 * s, 0.69 * s, st.plank, lidc, 0, 0.59 * s, 0);          // sits on the body; hinges at its back edge
+      b.box(1.06 * s, 0.05 * s, 0.1 * s, st.iron, P.iron, 0, 0.69 * s, 0);
       b.bone_(0);
       break;
     }

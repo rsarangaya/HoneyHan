@@ -17,6 +17,7 @@ class Player {
     this.keys = {};
     this.props = [];
     this.speedMul = 1;
+    this.slipT = 0; this.slipRate = 2.2;      // seconds of sliding left (ice), and how fast you can steer meanwhile
     this.canSprint = true;
     this.noiseBonus = 0;
     this.stealthMul = 1;
@@ -122,7 +123,7 @@ class Player {
     const wx = (-sin * fx + cos * sx) * speed;
     const wz = (-cos * fx - sin * sx) * speed;
 
-    const a = 1 - Math.exp(-14 * STEP);
+    const a = 1 - Math.exp(-(this.slipT > 0 ? this.slipRate : 14) * STEP);
     this.vx += (wx - this.vx) * a;
     this.vz += (wz - this.vz) * a;
 

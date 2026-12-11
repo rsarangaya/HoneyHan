@@ -33,6 +33,9 @@ const PROJ_KINDS = {
   force: { len: 0.30, r: 0.17,  head: 0xc58aff, shaft: 0x8a4ad8, fletch: 0xe0c0ff, glow: 0.9,  grav: 0 },
   sleep: { len: 0.30, r: 0.13,  head: 0x8a9aff, shaft: 0x4a5ad8, fletch: 0xc0c8ff, glow: 0.8,  grav: 0 },
   bust:  { len: 0.30, r: 0.15,  head: 0xf4f4ee, shaft: 0xd8d8d0, fletch: 0xffffff, glow: 0.6,  grav: 0 },
+  bottle: { len: 0.34, r: 0.07, head: 0x6aa04a, shaft: 0x4a7a3a, fletch: 0x6aa04a, glow: 0.1,  grav: 6 },
+  // A dropped bomb: never flies, only lies where it fell until it goes off.
+  bomb:  { len: 0.30, r: 0.17,  head: 0x151515, shaft: 0xffa030, fletch: 0xffa030, glow: 0.6,  grav: 0 },
 };
 const PROJ_ORDER = Object.keys(PROJ_KINDS);
 
@@ -41,7 +44,12 @@ const PROJ_ORDER = Object.keys(PROJ_KINDS);
 function projTemplate(kind) {
   const st = styles(), K = PROJ_KINDS[kind];
   const b = new Batch(256);
-  if (K.grav === 0) {
+  if (kind === 'bomb') {
+    // A black ball with its spark on top. Not the spell shape below: that
+    // shell is opaque and would swallow the ball.
+    b.blob(K.r, st.iron, rgb(K.head), 0, 0, 0, 3, 1);
+    b.blob(0.06, st.flameHot, rgb(K.shaft), 0, K.r + 0.05, 0, 9, 1);
+  } else if (K.grav === 0) {
     // A spell is a bright core inside a dimmer shell, so it reads as a light
     // rather than as a painted ball.
     b.blob(K.r, st.flameHot, rgb(K.head), 0, 0, 0, 3, 1);
@@ -160,12 +168,15 @@ function buildProjectiles(stage) {
     take(kind) {
       if (!PROJ_KINDS[kind]) kind = 'arrow';
       let s = slots.find(q => !q.live);
+      // A pinned slot (a bomb on the floor) is never recycled; there are far fewer than PROJ_POOL.
+      for (let n = 0; !s && n < slots.length; n++) { const q = slots[rr++ % slots.length]; if (!q.pinned) s = q; }
       if (!s) s = slots[rr++ % slots.length];
+      s.pinned = false;
       s.live = true;
       if (s.kind !== kind) dress(s, kind);
       return s;
     },
-    free(s) { if (s && s.live) { s.live = false; collapse(s); } },
+    free(s) { if (s && s.live) { s.live = false; s.pinned = false; collapse(s); } },
 
     // Point a slot along its flight, so an arrow visibly noses over as it falls.
     place(s, x, y, z, vx, vy, vz) {
@@ -176,7 +187,7 @@ function buildProjectiles(stage) {
     // One upload a frame, whatever is in the air.
     flush() { geo.attributes.position.needsUpdate = true; geo.attributes.normal.needsUpdate = true; },
 
-    clear() { for (const s of slots) { s.live = false; collapse(s); } this.flush(); },
+    clear() { for (const s of slots) { s.live = false; s.pinned = false; collapse(s); } this.flush(); },
     dispose() { stage.scene.remove(mesh); geo.dispose(); mat.dispose(); },
   };
 }
