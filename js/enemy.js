@@ -292,6 +292,18 @@ class Enemy {
     // (js/model/creatures.js explains the mapping). They share the marker and
     // the mesh plumbing below, and nothing else: no armour, no weapon, no
     // upright pose. `rig` is what sync() and writeBones() switch on.
+    // A boss whose def names a model in js/model/bossmodels.js gets rig 'boss': its own
+    // body on bone slots 1-6 and 8+ (never 7). The gear, weapon and resist the biped
+    // roll above are kept (the boss still drops its plate); a def may set its own resist.
+    const bm = this.boss && this.def && this.def.model && BOSS_MODELS[this.def.model] || null;
+    if (bm) {
+      this.rig = 'boss'; this.bm = bm; this.bt = 0;
+      if (this.def.resist) this.resist = { ...this.def.resist };
+      this.scale = this.def.scale || BOSS_SCALE;
+      this.body = bm.build(b, st);
+      this.markerY = this.body.markerY;
+      return this.finishMesh(b, stage);
+    }
     this.rig = T.model === 'quad' ? 'quad' : T.model === 'float' ? 'float' : 'biped';
     if (this.rig !== 'biped') {
       this.gear = [];
@@ -854,7 +866,7 @@ class Enemy {
   // ---- animation --------------------------------------------------------
   sync(dt, camera) {
     const m = this.mesh;
-    m.position.set(this.x, 0, this.z);
+    m.position.set(this.x, this.boss ? this.alt || 0 : 0, this.z);   // alt: a flying boss's height
     m.rotation.y = this.yaw;
 
     if (this.dead) {
@@ -862,7 +874,7 @@ class Enemy {
       m.rotation.x = k * Math.PI / 2 * 0.98;
       m.position.y = k * 0.2 * this.scale;
       this.markerAlpha = 0;
-      this.writeBones(true);
+      this.writeBones(true, undefined, dt);
       return;
     }
 
@@ -888,12 +900,12 @@ class Enemy {
     this.hitT = Math.max(0, this.hitT - dt);
     const showMark = this.state !== 'patrol' && this.state !== 'post' || this.aware > 0.2;
     this.markerAlpha += ((showMark ? 1 : 0) - this.markerAlpha) * (1 - Math.exp(-9 * dt));
-    this.writeBones(false, camera);
+    this.writeBones(false, camera, dt);
   }
 
   // Compose the seven bone matrices. Children are multiplied through on the
   // CPU because one matrix per vertex is all the shader needs.
-  writeBones(dead, camera) {
+  writeBones(dead, camera, dt = 0) {
     const B = this.bones, p = this.pose;
     const T = (x, y, z) => new THREE.Matrix4().makeTranslation(x, y, z);
     const pivot = (px, py, pz, rx, ry, rz) => {
@@ -928,6 +940,9 @@ class Enemy {
       B[2].copy(T(0, bob, 0).multiply(pivot(-0.05, 1.0, 0, 0, -beat, 0)));
       B[3].copy(T(0, bob, 0).multiply(pivot(0.05, 1.0, 0, 0, beat, 0)));
       B[4].identity(); B[5].identity(); B[6].identity();
+    } else if (this.rig === 'boss') {
+      this.bt += dt;                                   // the model's own clock, so poses are deterministic under frameBody
+      this.bm.pose(this, dt, B);                       // writes bone slots 1-6 and 8+ (js/model/bossmodels.js)
     } else {
       const upper = pivot(0, 0.7, 0, p[0], p[1], 0).multiply(T(0, -p[4], 0));
       B[1].copy(upper);
@@ -951,8 +966,8 @@ class Enemy {
 
     // hit flash rides on the tint of every body bone, no material swap
     const f = this.hitT > 0 ? 1 : 0;
-    for (let i = 0; i <= 6; i++) this.tints[i].set(1, f ? 0.55 : 1, f ? 0.45 : 1, f * 0.35);
-    this.tints[0].set(1, f ? 0.55 : 1, f ? 0.45 : 1, f * 0.35);
+    const nb = this.rig === 'boss' ? this.body.nb : 7;   // a boss body uses slots past 7 (7 stays the marker)
+    for (let i = 0; i < nb; i++) if (i !== 7) this.tints[i].set(1, f ? 0.55 : 1, f ? 0.45 : 1, f * 0.35);
   }
 }
 

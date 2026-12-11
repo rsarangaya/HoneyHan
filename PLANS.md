@@ -70,11 +70,22 @@ all features are ported properly" and are **settled** — revisit only with a re
 - **Phase 5 — boss state machine.** All 9 boss defs run without error. Telegraphs
   and ground fire through `gfx/bossfx.js`; boss projectiles through `noise.shoot`.
 
+- **Phase 5b — boss models.** `js/model/bossmodels.js` has real models for
+  scarecrow, mushroom, lich, giant, werewolf and dragon; cave, innkeeper and warlord
+  stay dressed bipeds. New `boss` rig in `js/enemy.js` (5-13 bones per boss, slot 7
+  stays the marker); `sync` applies `e.alt` to mesh y for bosses. Checked in the real
+  page (headless Chrome, swiftshader): 9 boss defs x 300 frames, 0 throws, 0 NaN.
+  Open: `Batch.cyl` winds inward (worked around with `bmCylRaw`; props and quad tails
+  likely affected), Lich fade and tagY/iconY/shadow/flyShadow not ported, third
+  shader program and extra textures appeared later in a run (cause unknown), giant
+  and dragon may need a visual pass. See STATUS.md.
+
 ### In progress
 
-- **Phase 5b — boss models.** `js/model/bossmodels.js` is still a one-line stub, so
-  **all nine bosses render as scaled-up goblins**. ~500 lines of box-and-wedge
-  geometry. No judgment in it — hand to a Sonnet `developer` agent.
+- Nothing is in progress. Two follow-ups were started and stopped on request, both
+  still OPEN: fix `Batch.cyl` winding in `batch.js` (file unmodified), and
+  investigate the 3rd program and texture growth (uninvestigated). Do these before
+  Phase 6, or the user may skip straight to Phase 6.
 
 ### Remaining
 
