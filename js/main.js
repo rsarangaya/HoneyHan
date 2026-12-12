@@ -1,9 +1,12 @@
-﻿// ============================================================================
+// ============================================================================
 //  MAIN: the floor loop, the frame loop, and the glue.
 // ============================================================================
 
 const params = new URLSearchParams(location.search);
-const runSeed = params.has('seed') ? (parseInt(params.get('seed'), 10) >>> 0) : (Math.random() * 4294967296) >>> 0;
+// ?norender=1: no WebGL, no draw calls, simulation unchanged. The rAF loop is also left off (drive it with HH.step in
+// js/game/testhooks.js) so real and synthetic clocks never interleave; add &raf=1 to keep the loop running anyway.
+const NORENDER = params.has('norender') && params.get('norender') !== '0';
+let runSeed = params.has('seed') ? (parseInt(params.get('seed'), 10) >>> 0) : (Math.random() * 4294967296) >>> 0;
 
 // ---------------------------------------------------------------------------
 //  Run shape
@@ -19,7 +22,7 @@ const themesFor = sd => {
   const t0 = makeRng(sd).pick(THEMES);
   return [t0, ...makeRng((sd ^ 0x7e3a11) >>> 0).shuffle(THEMES.filter(t => t !== t0)).slice(0, STAGES - 1)];
 };
-const stageThemes = themesFor(runSeed);
+let stageThemes = themesFor(runSeed);
 let stageNum = 1, stageSeed = runSeed, theme = stageThemes[0];
 
 // Each stage generates from its own seed, so the stages of one run are
@@ -34,7 +37,7 @@ const effFloor = (n = floorNum) => n + TUNE.stageLootDepth * (stageNum - 1);
 const themeOfStage = s => s === FINAL_STAGE ? FINAL_THEME : stageThemes[s - 1];
 
 const canvas = el('game');
-const stage = new Stage(canvas, settings);
+const stage = new Stage(canvas, settings, { headless: NORENDER });
 stage.setTheme(theme.key);
 const camera = stage.camera;
 
@@ -74,7 +77,7 @@ const BOSS_WALL_H = 10;
 //  Combat state
 // ---------------------------------------------------------------------------
 const cb = { stamina: STAMINA_MAX, delay: 0, atk: null, press: false, want: false, block: false, blockT: 0, canSprint: true,
-             draw: null, eat: null, zap: null, bashCd: 0, rageCd: 0, limpMsg: 0, exhT: 0, dashReq: false, dashCd: 0, iframe: 0,
+             draw: null, eat: null, zap: null, bashCd: 0, bash: 0, bashSlow: false, rageCd: 0, limpMsg: 0, exhT: 0, dashReq: false, dashCd: 0, iframe: 0,
              dash: { n: PD.dashMax, t: 0 } };
 let inSafe = false;               // inside the opened safe room: nothing hurts, nothing drains
 let pulse = 0;
@@ -90,7 +93,7 @@ const prisonerRuns = {};          // the prisoner you freed, remembered per stag
 // ---------------------------------------------------------------------------
 //  Floor transitions
 // ---------------------------------------------------------------------------
-let respawnT = Infinity, baseGuards = 0, stairBox = null, viewmodel = null, vmId = null, vmTier = -1;
+let respawnQ = [], baseGuards = 0, stairBox = null, upBox = null;
 
 // Per-stage plan, all seeded: which floor carries the shop, which the armoury,
 // and which carry an optional encounter. Never the boss floor, which has no
@@ -119,7 +122,7 @@ const bossDead = {};
 function disposeWorld(w) {
   if (!w) return;
   stage.scene.remove(w.group);
-  w.group.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+  w.group.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.userData.ownMat && o.material) o.material.dispose(); });   // (the footprints own a material)
   if (w.material) w.material.dispose();
   for (const n of w.npcs || []) if (n.mat) n.mat.dispose();
   // The light map is a CPU-side sampler that also owns a DataTexture; only the
@@ -130,26 +133,25 @@ function disposeEnemies(list) {
   for (const e of list) { stage.scene.remove(e.mesh); if (e.mesh.geometry) e.mesh.geometry.dispose(); if (e.mat) e.mat.dispose(); }
 }
 
-// Keep the stage you are on and its immediate neighbours; let go of the rest.
-// Walking back three stages is not a thing the game lets you do, so anything
-// further away is memory held for a journey that cannot happen.
-function trimCaches() {
+// Memory (upgrades' rule): going down into stage cur keeps only the previous stage's boss floor (its safe room, the way back up from floor 1);
+// climbing keeps the stage you left on its floor 1 (the way back down). Everything further away goes.
+function disposeCache(c, keep) {
+  for (const k of Object.keys(c)) if (!keep || !keep(+k)) { disposeWorld(c[k].world); disposeEnemies(c[k].enemies); delete c[k]; }
+}
+function trimCaches(cur, dir) {
   for (const k of Object.keys(stageCaches)) {
-    if (Math.abs(+k - stageNum) <= 1) continue;
-    for (const n of Object.keys(stageCaches[k])) {
-      disposeWorld(stageCaches[k][n].world);
-      disposeEnemies(stageCaches[k][n].enemies);
-    }
-    delete stageCaches[k];
+    const t = +k; if (t === cur) continue;
+    if (t === cur - 1 && dir === 'down') disposeCache(stageCaches[t], n => n === MAX_FLOOR);
+    else if (t === cur + 1 && dir === 'up') disposeCache(stageCaches[t], n => n === 1);
+    else { disposeCache(stageCaches[t]); delete stageCaches[t]; }
   }
 }
-
 // Park the floor we are standing on, without destroying it.
 function saveFloor() {
   if (!floor || !world) return;
   world.group.visible = false;
   for (const e of enemies) e.mesh.visible = false;
-  floorCache[floorNum] = { floor, world, enemies, explored, propObjs, stairBox, baseGuards, respawnT };
+  floorCache[floorNum] = { floor, world, enemies, explored, propObjs, stairBox, upBox, baseGuards, respawnQ, items: floor.items };   // items: the loot on the floor (js/game/drops.js), also reachable as floor.items
 }
 
 // Put a parked floor back on screen, exactly as it was.
@@ -157,13 +159,16 @@ function loadFloor(n, c) {
   floorNum = n;
   floor = c.floor; world = c.world; enemies = c.enemies; explored = c.explored;
   Enemy.all = enemies;
-  propObjs = c.propObjs; stairBox = c.stairBox; baseGuards = c.baseGuards; respawnT = c.respawnT;
+  propObjs = c.propObjs; stairBox = c.stairBox; upBox = c.upBox; baseGuards = c.baseGuards; respawnQ = c.respawnQ || [];
   WALL_H = floor.boss ? BOSS_WALL_H : 3.8;
   world.group.visible = true;
   for (const e of enemies) e.mesh.visible = !e.gone;
   stage.setLightMap(world.lightMap);
   player.props = world.blockers;
   squad.reset();
+  for (const e of enemies) if (e.corpseEv && e.dead) squad.corpses.push(e.corpseEv);   // the bodies still lying here are evidence again
+  if (c.items) floor.items = c.items;
+  dropSync();                                                                            // the loot you left on this floor is drawn again
   prisonerWalk = null;
   shots.length = 0; if (projectiles) projectiles.clear(); clearHazards();
   window.renderStats = world.stats;
@@ -171,7 +176,7 @@ function loadFloor(n, c) {
 }
 
 // Nothing left burning, spilt or frozen follows you to another floor.
-function clearHazards() { if (bossFx) bossFx.clear(); clearBombs(); player.slipT = 0; }
+function clearHazards() { if (bossFx) bossFx.clear(); bossLanesClear(); bossPuddlesClear(); clearBombs(); player.slipT = 0; knock.m = 0; }
 
 const bossFloorAt = n => stageNum === FINAL_STAGE || n === MAX_FLOOR;
 
@@ -199,14 +204,14 @@ function generateAndEnter(n, arrive) {
   floor = generateFloor(a[0], a[1], a[2]);
   const gn = stageNum === FINAL_STAGE ? MAX_FLOOR : n;
 
-  assignEnemyTypes(floor, stageSeed, gn, theme.name);   // natives, packs and their handlers
-  spreadEnemies(floor, stageSeed, gn);                  // then spread them over their rooms
-  questSpawn(floor);                                    // this floor's mini-boss, thief or prisoner key, if any
+  // natives, packs and their handlers; spread over their rooms; this floor's mini-boss, thief or prisoner key; then every new spec gets its gid
+  // (core/enemytypes.js populateFloor), so what travels over the wire in co-op is a generator id, never an array index.
+  populateFloor(floor, stageSeed, gn, theme.name, questSpawn);
   if (floor.boss) {
     const b = floor.enemies.find(e => e.boss);
     if (b) { b.final = stageNum === FINAL_STAGE; b.bossId = b.final ? 'final' : theme.id; }
   }
-  floor.stageNum = stageNum;
+  floor.stageNum = stageNum; floor.floorNum = n;   // what enemy scaling reads (core/combat.js enemyMaxHp)
   floor.depth = effFloor(n);
   WALL_H = floor.boss ? BOSS_WALL_H : 3.8;
 
@@ -216,17 +221,19 @@ function generateAndEnter(n, arrive) {
   floor.solids = world.solids;
   propObjs = [...world.propObjs, ...world.doorObjs];
   player.props = world.blockers;
-  stairBox = world.stairBox;
+  stairBox = world.stairBox; upBox = world.upBox;
   window.renderStats = world.stats;
 
   squad.reset();
+  dropSync();                                                                            // a new floor holds no loot yet (the pool is emptied)
   prisonerWalk = null;
   shots.length = 0; if (projectiles) projectiles.clear(); clearHazards();
   enemies = floor.enemies.map(s => new Enemy(s, floor, stage, theme, squad));
   Enemy.all = enemies;      // js/boss.js counts a boss's live minions through this
+  linkHandlers(enemies);    // each wolf's spec.handler (an index into floor.enemies) becomes handlerRef: it follows that goblin and copies its alert
   for (const e of enemies) stage.scene.add(e.mesh);
   for (const o of world.propObjs) if (o.p.mimic) {          // a flagged chest is a dormant mimic, standing where the chest would
-    const p = o.p, e = new Enemy({ x: p.x, y: p.y, route: [{ x: p.x, y: p.y }], seed: p.seed, type: 'mimic', tier: p.tier | 0 }, floor, stage, theme, squad);
+    const p = o.p, e = new Enemy({ x: p.x, y: p.y, route: [{ x: p.x, y: p.y }], seed: p.seed, type: 'mimic', tier: p.tier | 0, gid: p.mgid }, floor, stage, theme, squad);
     e.x = e.post.x = o.x; e.z = e.post.z = o.z; e.yaw = e.post.yaw = o.yaw + Math.PI;
     e.route = [{ x: o.x, z: o.z }]; e.ri = 0; e.propObj = o; o.mimic = e;
     enemies.push(e); stage.scene.add(e.mesh); e.sync(0);
@@ -239,11 +246,15 @@ function generateAndEnter(n, arrive) {
     openSafeDoor();
   }
   questBuild(floor, { enemies, propObjs, decorObjs: world.decorObjs });
+  for (const e of enemies) nameTagOf(e);       // a boss and a named mini-boss carry a floating name
+  floor.prints = theme.mechanic.prints && !floor.boss ? buildPrints() : null;
+  buildPatches(floor);
+  settleMovers();                              // nobody starts inside a Library shelf
   setupShop();
 
   explored = new Uint8Array(floor.w * floor.h);
   baseGuards = enemies.filter(e => !e.T.mimic).length;
-  respawnT = n >= 3 && !floor.boss ? 40 + Math.random() * 35 : Infinity;
+  respawnQ = [];
 
   if (arrive) arriveBy(arrive); else player.place(floor);
   floorBanner(n);
@@ -263,6 +274,7 @@ const bossMsg = () => stageNum === FINAL_STAGE
   : 'The boss arena. Something enormous is asleep in the middle. One healing draught is hidden along the walls.';
 
 function floorMsg(n) {
+  mechHint(n);
   if (floor.boss) { flash(bossMsg(), 'lore'); return; }
   const locked = floor.doors.map(d => d.room).join(', ');
   flash(`${n === 1 ? `Stage ${stageNum}. ` : `Floor ${n}. `}Find the way down.${locked ? ` Locked here: ${locked}. The keys are in chests.` : ''}`, 'lore');
@@ -271,6 +283,7 @@ function floorMsg(n) {
 // Start a brand new floor, discarding any cached copy of it. Used by the run
 // start and by dev jumps - never by ordinary stair travel, which caches.
 function startFloor(n) {
+  clearTimeout(winTimer);
   if (floorCache[n]) { disposeWorld(floorCache[n].world); disposeEnemies(floorCache[n].enemies); delete floorCache[n]; }
   if (world && !floorCache[floorNum]) { disposeWorld(world); disposeEnemies(enemies); world = null; enemies = []; }
   allyReset();                       // a fresh floor starts without an ally
@@ -282,7 +295,7 @@ function startFloor(n) {
 // arrive on is restored if you have been there, and built if you have not.
 // dir: 'down' arrives by the stairs up, 'up' arrives by the stairs down.
 function changeFloor(n, dir) {
-  if (dir === 'up' && !floorCache[n]) { flash('The way back up has fallen in behind you.'); return; }
+  if (dir === 'up' && !floorCache[n]) { sealedUp(); return; }   // never rebuild a floor you already left
   Sfx.play('stairs');
   allyDepart();                      // a following ally close by comes too
   saveFloor();
@@ -301,9 +314,10 @@ function changeFloor(n, dir) {
   hunger.fight = 0;
 }
 
-// Move to the next stage: a new theme, a new plan, and every floor of the old
-// stage left behind as it was.
-function enterStage(s) {
+// The stairs between stages. dir 'down': into stage s floor 1 (from the previous stage's safe room); 'up': into stage s's boss floor, its safe
+// room, from the stage after it - only if that floor is still cached (never rebuilds one you left). A cached floor comes back exactly as it was.
+function changeStage(s, dir) {
+  if (dir === 'up' && !(stageCaches[s] && stageCaches[s][MAX_FLOOR])) { sealedUp(); return; }
   Sfx.play('stairs');
   allyDepart();
   saveFloor();
@@ -315,25 +329,47 @@ function enterStage(s) {
   planStage(s);
   stageCaches[s] = stageCaches[s] || {};
   floorCache = stageCaches[s];
-  trimCaches();
+  trimCaches(s, dir);
   stage.setTheme(theme.key);
   Sfx.setTheme(theme.key);
-  world = null; enemies = [];
-  generateAndEnter(1, null);
-  flash(s === FINAL_STAGE ? 'The stair opens onto the sky.' : `${theme.name}.`, 'lore');
-  if (s !== FINAL_STAGE) floorMsg(1);
+  const n = dir === 'up' ? MAX_FLOOR : 1, c = floorCache[n];
+  if (c) { delete floorCache[n]; loadFloor(n, c); arriveBy(dir); }
+  else { world = null; enemies = []; generateAndEnter(n, dir === 'up' ? 'up' : (s === 1 ? null : 'down')); }
+  flash(dir === 'up' ? `You climb back up to stage ${s}: ${theme.name}, the safe room.` : s === FINAL_STAGE ? 'The stair opens onto the sky.' : `${theme.name}.`, 'lore');
+  if (dir !== 'up' && s !== FINAL_STAGE && !c) floorMsg(1);
+  else if (dir !== 'up' && !c) mechHint(1);                    // the Final Chamber: its rune-circle rule, logged on arrival
   allyArrive();
+  hunger.fight = 0;
 }
-
-// Where you stand when you arrive on a floor. Coming down, you appear at its
-// stairs up; going back up, at its stairs down - so the geography is honest.
+// A brand new stage s floor 1 (dev jumps, tests): a cached copy of that floor is thrown away first.
+function enterStage(s) {
+  const c = stageCaches[s] && stageCaches[s][1];
+  if (c && s !== stageNum) { disposeWorld(c.world); disposeEnemies(c.enemies); delete stageCaches[s][1]; }
+  changeStage(s, 'down');
+}
+// Co-op guest (js/net/coop.js, on the host's 'hello', in the lobby before any run has begun): play the host's run. Everything a seed decides is rebuilt from it
+// (stage themes, the stage plan, the gameplay rng) and floor 1 is generated again, so both machines stand on the same floor with the same gids.
+function setRunSeed(seed) {
+  runSeed = seed >>> 0; stageThemes = themesFor(runSeed);
+  stageNum = 1; theme = stageThemes[0]; stage.setTheme(theme.key); Sfx.setTheme(theme.key);
+  planStage(1); gameRng = makeRng(runSeed);
+  startFloor(1);
+}
+// The stairs in the safe room lead to the next stage; after the last stage (the final boss) the run is over.
+function enterNextStage() { if (stageNum < FINAL_STAGE) changeStage(stageNum + 1, 'down'); else finishRun(); }
+function finishRun() { endRun(true); }
+// Where you stand when you arrive on a floor, beside the stairs you came by: 'down' = came down, so by the stairs up (on the open side of the flight);
+// 'up' = came up, so by the stairs down. Outside both flights, facing away from them.
 function arriveBy(dir) {
-  const t = dir === 'up' ? floor.stairs : floor.start;
-  if (!t) { player.place(floor); return; }
-  player.x = (t.x + 0.5) * TILE; player.z = (t.y + 0.5) * TILE;
-  player.vx = player.vz = 0;
+  const anchor = dir === 'up' ? floor.stairs : floor.start, w = floor.w;
+  const ok = (x, y) => floor.tiles[y * w + x] === T_FLOOR && !floor.blocked[y * w + x];
+  const pref = dir === 'down' && floor.up ? [[0, floor.up.dir], [0, -floor.up.dir], [1, 0], [-1, 0]] : [[0, 1], [0, -1], [1, 0], [-1, 0]];
+  const nb = anchor && pref.find(([dx, dy]) => ok(anchor.x + dx, anchor.y + dy));
+  if (!nb) { player.place(floor); return; }
+  player.x = (anchor.x + nb[0] + 0.5) * TILE; player.z = (anchor.y + nb[1] + 0.5) * TILE;
+  player.vx = player.vz = 0; player.pitch = 0;
+  player.yaw = Math.atan2(-nb[0], -nb[1]);
 }
-
 // ---- throwing stones ------------------------------------------------------
 function throwStone() {
   if (inv.stones <= 0) return;
@@ -371,19 +407,20 @@ const inSafeRoom = () => {
   return !!(s && s.open && player.tileX >= s.rect.x0 && player.tileX <= s.rect.x1 && player.tileY >= s.rect.y0 && player.tileY <= s.rect.y1);
 };
 function updateCombat(dt) {
+  stepKnock(dt);                                  // a shove from a boss blow (arms.js), before anything reads where you stand
   inSafe = inSafeRoom();
   player.speedMul = (dev.on ? 5 : 1) * (inv.buffs.swift > 0 ? 1.35 : 1) * pst.moveMul();
   if (!inSafe) {                                  // boss ground hazards: ale slows, flames burn
     player.speedMul *= bossPuddleMul(player.x, player.z);
     if (bossFlameAt(player.x, player.z)) flameBurn();
   }
-  if (bossLaneAt(player.x, player.z)) player.slipT = 0.6;     // on ice, and for a moment after leaving it
-  else if (player.slipT > 0) player.slipT -= dt;
+  mechStep(dt);                                   // theme patches (js/game/mechanics.js): ice slide and its carry, wading, the sight multiplier
+  if (bossLaneAt(player.x, player.z)) player.slipT = Math.max(player.slipT, 0.6);     // the Frost Giant's lane: ice, and for a moment after leaving it
   updateUpkeep(dt);
   player.noiseBonus = inv.armorNoise();
   player.noiseMul = PD.noiseMul; player.crouchNoise = PD.crouchNoise; player.senseMul = PD.senseMul;
   const hidden = hatUpdate(dt);
-  player.stealthMul = hidden ? 0 : inv.buffs.shadow > 0 ? 0.5 : 1;
+  player.stealthMul = hidden ? 0 : (inv.buffs.shadow > 0 ? 0.5 : 1) * MECH.seen;   // MECH.seen: moonlight, shade, glow, dark, crowd, brush (mechStep)
   if (inv.refillStamina) { cb.stamina = STAMINA_MAX; inv.refillStamina = false; }
 
   if (player.sprinting) spend(TUNE.sprintDrain * dt);
@@ -396,6 +433,7 @@ function updateCombat(dt) {
   player.canSprint = cb.canSprint && hunger.canSprint() && !cb.eat;
 
   for (const k of ['bashCd', 'rageCd', 'limpMsg', 'dashCd', 'iframe', 'exhT']) if (cb[k] > 0) cb[k] -= dt;
+  if (cb.bash > 0) cb.bash -= dt * (cb.bashSlow ? TUNE.exhaustedAtkMul : 1);
   if (cb.dash.n < PD.dashMax) chargeTick(cb.dash, dt, PD.dashMax, PD.dashRecharge); else cb.dash.t = 0;
   if (cb.dashReq) { cb.dashReq = false; tryDash(); }
   if (inv.rageReq) { playRage(inv.rageReq); inv.rageReq = null; }
@@ -420,8 +458,10 @@ function updateCombat(dt) {
 // ---------------------------------------------------------------------------
 //  Damage and death
 // ---------------------------------------------------------------------------
+let winTimer = 0;   // the final boss's delayed Run complete (a real-time 2.5 s, as upgrades)
 function bossDefeated(e) {
   bossDead[stageNum] = true;
+  if (coop.host) coop.bossDown(e);                                    // co-op: the guest opens its safe door (or ends its run) too
   Sfx.play('levelup');
   awardKill(e, false);
   discover('boss:' + e.def.id, e.def.name);
@@ -431,11 +471,14 @@ function bossDefeated(e) {
   const uniq = epic.tier === 4 ? rollUniqueGear(rng, rng() < 0.5) : null;
   const left = [uniq || epic, rollEquipment(effFloor(), rng, { boost: 1, minTier: 2 }), { type: 'gold', n: rng.int(120, 200) }];
   if (rng() < 0.25) left.push({ type: 'rage' });
-  propObjs.push({
-    p: { kind: 'corpse', x: Math.floor(e.x / TILE), y: Math.floor(e.z / TILE), opened: false, seed: e.seed, left },
-    x: e.x, z: e.z, r: 0, bone: 0,
-  });
-  flash('The warlord falls. Loot it. A slab of rock grinds open to the north.', 'good');
+  e.corpseDone = true;                                                // the body goes after DROPS.bodyT s like any other (goneBodies)
+  dropAll(left, e, true);                                             // its hoard lies scattered round the body, never evicted
+  if (e.final) {                                                      // the last boss: the run ends a moment after it falls (no safe room, no stairs)
+    flash('The Cinder Wyrm falls! The chamber goes quiet.', 'good');
+    clearTimeout(winTimer); winTimer = setTimeout(() => { if (state === 'play') endRun(true); }, 2500);
+    return;
+  }
+  flash('The boss falls! Its loot lies on the floor. A rumble shakes the arena: a hidden door in the north wall grinds open.', 'good');
   HUD.objective('Take the stairs down');
   openSafeDoor();
 }
@@ -446,15 +489,11 @@ function makeCorpse(e, sneak) {
   awardKill(e, sneak);
   onEnemyDeath(e);                                                   // spores, a dropped bomb: summons too (js/game/hazards.js)
   if (e.minion || e.isAlly) return;
-  if (!e.T.mimic) squad.corpses.push({ x: e.x, z: e.z });                // a broken chest does not alarm the guards
+  if (!e.T.mimic) squad.corpses.push(e.corpseEv = { x: e.x, z: e.z });   // a broken chest does not alarm the guards; the alarm ends when the body goes (goneBodies)
   const left = e.T.mimic ? mimicLoot(e) : rollLoot('corpse', effFloor(), makeRng(e.seed), sneak ? 0.15 : 0, e.gear, e.type);
   if (e.loot) left.push({ type: 'gold', n: e.loot });                 // stolen gold
   if (e.carry) left.push(e.carry);                                    // the cell key a quest guard carries
-  if (!left.length) return;
-  propObjs.push({
-    p: { kind: 'corpse', x: Math.floor(e.x / TILE), y: Math.floor(e.z / TILE), opened: false, seed: e.seed, left },
-    x: e.x, z: e.z, r: 0, bone: 0,
-  });
+  dropAll(left, e, e.type === 'sackthief' || !!e.spec.mini || !!e.spec.qguard);   // its loot lies on the floor; the body (the dead mesh) goes after DROPS.bodyT s
 }
 
 // A dead mimic pays out like a chest one grade better, with gear guaranteed.
@@ -467,28 +506,38 @@ function mimicLoot(e) {
 }
 
 const shake = { t: 0, dur: 0.32, mag: 0 };
-function damage(n, from) {
+// A jolt without a wound: the camera shake and the red arrow toward `from`, both scaled by n.
+function hitReaction(n, from) {
   if (settings.shake) { shake.mag = Math.min(0.055, 0.012 + n * 0.0012); shake.t = shake.dur; }
-  Sfx.play('phurt', Math.min(1.4, 0.5 + n / 30));   // a heavier blow sounds heavier
   HUD.damageFrom(player.x, player.z, player.yaw, from ? from.x : player.x, from ? from.z : player.z, n);
+}
+function damage(n, from) {
+  if (inSafe || cb.iframe > 0 || coop.down) return;  // the safe room, or the dash's invulnerable moment, or down and waiting for a revive: nothing can hurt you
+  hitReaction(n, from);
+  Sfx.play('phurt', Math.min(1.4, 0.5 + n / 30));   // a heavier blow sounds heavier
+  hunger.fight = 3;
+  if (cb.eat) { cb.eat = null; flash('Interrupted!', 'bad'); }
   if (dev.on) return;
   inv.hp = Math.max(0, inv.hp - n);
-  if (inv.hp <= 0) endRun(false);
+  if (inv.hp <= 0) {
+    if (coop.on && coop.downed()) return;            // co-op: down (revivable) while the partner still stands; false means both are down and the run is over
+    endRun(false);
+  }
 }
 
 function endRun(won) {
   state = won ? 'won' : 'dead';
+  clearTimeout(winTimer);
   document.exitPointerLock();
   const p = el('pause');
   p.innerHTML = `<div class="win" style="text-align:center;max-width:520px">
-    <h1>${won ? 'The warlord is dead' : `You died on stage ${stageNum}, floor ${floorNum}`}</h1>
-    <h2>${won ? 'End of this build' : 'The dungeon keeps what it takes'}</h2>
+    <h1>${won ? 'Run complete' : `You died on stage ${stageNum}, floor ${floorNum}`}</h1>
+    <p>${won ? `The Cinder Wyrm is dead. You made it through all ${STAGES} stages and the final chamber.` : 'Click to start a new run.'}</p>
     <p class="dim" style="font-size:13px">Seed ${runSeed} · ${theme.name}</p>
-    <p><button class="primary" id="againBtn">New run</button></p></div>`;
+    <p><button class="primary" id="againBtn">Start a new run</button></p></div>`;
   p.classList.add('on');
   el('againBtn').addEventListener('click', () => { location.search = '?seed=' + ((Math.random() * 4294967296) >>> 0); });
 }
-
 // ---------------------------------------------------------------------------
 //  Viewmodel
 // ---------------------------------------------------------------------------
@@ -503,41 +552,66 @@ function freeAhead() {
   return free;
 }
 
-const vmGroup = new THREE.Group();
-camera.add(vmGroup);
+// First-person hands (W15): upgrades' poses and numbers. The weapon, the shield and the wand are bones of ONE mesh (world.js buildViewModel), so a swing, a block or a
+// zap only writes matrices; the three pose holders below are never in the scene. The mesh is rebuilt only when the weapon, its tier, its limpness or the shield's tier changes.
+const vm = { key: '', mesh: null, mat: null, w: new THREE.Group(), s: new THREE.Group(), wand: new THREE.Group() };
+vm.s.scale.setScalar(0.82);   // (the shield is held a little smaller so it is not a screen-filling disc)
 function updateViewmodel(dt) {
-  const w = inv.equip.weapon;
-  if (vmId !== w.base || vmTier !== w.tier) {
-    if (viewmodel) { vmGroup.remove(viewmodel); viewmodel.geometry.dispose(); viewmodel.material.dispose(); }
-    viewmodel = buildViewModel(stage, w.base, w.tier);
-    vmGroup.add(viewmodel); vmId = w.base; vmTier = w.tier;
+  const w = inv.equip.weapon, limp = isLimp(w), sh = shield(), spear = w.base === 'spear';
+  const key = `${w.base}${limp ? ':limp' : ''}|${w.tier | 0}|${sh ? sh.tier | 0 : -1}`;
+  if (vm.key !== key) {
+    if (vm.mesh) { camera.remove(vm.mesh); vm.mesh.geometry.dispose(); }
+    vm.mesh = buildViewModel(stage, w.base, w.tier, { limp, shield: sh ? sh.tier | 0 : undefined, mat: vm.mat });
+    vm.mat = vm.mesh.material; vm.key = key; camera.add(vm.mesh);
+    if (limp) limpReset();
   }
-  // Rest pose: carried low and angled across the body, so the blade frames the
-  // view from the lower right instead of standing up the middle of the screen.
-  let x = 0.27, y = -0.42, z = -0.78, rx = -0.10, ry = -0.38, rz = 0.44;
-  if (cb.block) { x = 0.06; y = -0.26; z = -0.70; rx = -0.04; ry = -0.10; rz = 0.08; }
+  // the off-hand shield, raised while blocking, thrust forward on a bash
+  if (sh) {
+    const bashK = cb.bash > 0 ? Math.sin((1 - cb.bash / 0.25) * Math.PI) : 0;   // (a tired bash plays slower: cb.bash counts down at the exhausted speed)
+    const tx = cb.block ? -0.1 : -0.42, ty = cb.block ? -0.2 : -0.4, tz = (cb.block ? -0.62 : -0.68) - 0.3 * bashK;
+    const k2 = 1 - Math.exp(-16 * dt), sp = vm.s.position;
+    sp.x += (tx - sp.x) * k2; sp.y += (ty - sp.y) * k2; sp.z += (tz - sp.z) * k2;
+    vm.s.rotation.y += ((cb.block ? 0.05 : 0.4) - vm.s.rotation.y) * k2;
+  }
+  // the zap: the wand comes up in the off hand (left), jabs forward at the crosshair and lowers again over WAND.cd; the weapon dips a little meanwhile
+  const zp = cb.zap && !inv.swapT ? Math.min(1, cb.zap.t / cb.zap.dur) : -1;
+  let wandBone = 0;
+  if (zp >= 0) {
+    const up = Math.sin(Math.min(1, zp * 1.6) * Math.PI * 0.5) * (1 - Math.max(0, (zp - 0.6) / 0.4) ** 2), jab = Math.sin(Math.min(1, zp / 0.45) * Math.PI);   // up fast, down at the end
+    vm.wand.position.set(-0.3 + 0.2 * up, -0.75 + 0.4 * up, -0.55 - 0.3 * jab);
+    vm.wand.rotation.set(-0.3 - 0.95 * up, 0, 0.1 * (1 - up));
+    wandBone = VM_BONE.wand + Math.max(0, Object.keys(WANDS).indexOf(cb.zap.kind));
+  }
+  let x = 0.38, y = -0.5, z = -0.7, rx = -0.15, rz = 0.15;
+  if (zp >= 0) y -= 0.12 * Math.sin(zp * Math.PI);
+  if (w.base === 'dagger') { y = -0.4; rx = -0.32; }   // a short blade is held higher and tipped up so it reads on screen
+  if (spear) { x = 0.32; y = -0.62; z = -0.5; rx = limp ? -0.85 : -1.2; rz = 0.04; }   // a spear is held pointing forward, a limp one sags
+  if (cb.draw) { const f = Math.min(1, cb.draw.t / wstats().draw); x = 0.2; y = -0.38; z = -0.8 + 0.18 * f; rx = 0.05; rz = 0.02; }   // the bow is raised and the string drawn back
+  if (cb.block) { x = 0.05; y = -0.36; z = -0.62; rx = -0.05; rz = 0; }
   if (inv.swapT > 0) y -= 0.5 * Math.sin(inv.swapT / SWAP_TIME * Math.PI);
   if (cb.eat) y -= 0.4;
-  if (cb.draw) { const f = Math.min(1, cb.draw.t / wstats().draw); x = 0.12; y = -0.28; z = -0.70 + 0.14 * f; rx = 0; ry = -0.05; rz = 0.05; }
-  if (cb.zap) { const s = Math.sin(Math.min(1, cb.zap.t / cb.zap.dur) * Math.PI); z -= 0.2 * s; y += 0.08 * s; }
   let k = 1 - Math.exp(-16 * dt);
   if (cb.atk) {
     const ws = wstats(), p = Math.min(1, cb.atk.t / ws.dur), s = Math.sin(p * Math.PI);
-    x -= 0.6 * s; z -= 0.25 * s; rx -= 1.3 * s; ry += 0.30 * s; rz += 0.50 * s;
+    if (spear) { x -= 0.08 * s; z -= 0.9 * s; y += 0.06 * s; }              // a thrust, not a swing
+    else { x -= 0.6 * s; z -= 0.25 * s; rx -= 1.25 * s; rz += 0.7 * s; }
     k = 1;
   }
   // sway with movement so the hand is not welded to the screen
-  if (settings.headbob) {
-    const b = player.bobAmt;
-    x += Math.sin(player.bob) * 0.022 * b;
-    y += Math.abs(Math.cos(player.bob)) * -0.018 * b;
-  }
+  if (settings.headbob) { const bb = player.bobAmt; x += Math.sin(player.bob) * 0.022 * bb; y += Math.abs(Math.cos(player.bob)) * -0.018 * bb; }
+  // Keep the weapon out of walls and furniture: pull it back toward the camera by however far it would reach past the nearest obstacle.
   const pull = Math.max(0, Math.min(1.3, (cb.atk ? 1.9 : 0.95) - freeAhead()));
   z += pull; y -= pull * 0.15; rx += pull * 0.5;
-  const g = vmGroup;
+  const g = vm.w;
   g.position.x += (x - g.position.x) * k; g.position.y += (y - g.position.y) * k; g.position.z += (z - g.position.z) * k;
-  g.rotation.x += (rx - g.rotation.x) * k; g.rotation.y += (ry - g.rotation.y) * k;
-  g.rotation.z += (rz - g.rotation.z) * k;
+  g.rotation.x += (rx - g.rotation.x) * k; g.rotation.z += (rz - g.rotation.z) * k;
+  // write the poses into the bone table
+  const U = vm.mat.uniforms.uBones.value;
+  g.updateMatrix(); U[VM_BONE.weapon].copy(g.matrix);
+  if (limp) { limpStep(dt, player.yaw, player.pitch, player.vx, player.vz, camera.position.y); vmChain(U, g.matrix); }   // it flops: a soft chain driven by how you move and turn
+  vm.s.updateMatrix(); U[VM_BONE.shield].copy(sh ? vm.s.matrix : VM_HIDE);
+  vm.wand.updateMatrix();
+  for (let i = 0; i < 6; i++) U[VM_BONE.wand + i].copy(VM_BONE.wand + i === wandBone ? vm.wand.matrix : VM_HIDE);
 }
 
 // ---------------------------------------------------------------------------
@@ -549,22 +623,37 @@ function stairProgress() {
   if (!b || player.x < b.x0 || player.x > b.x1 || player.z < b.z0 || player.z > b.z1) return 0;
   return Math.max(0.02, (player.z - b.z0) / (b.z1 - b.z0));
 }
-function eyeY() { return player.eye - stairProgress() * STAIR_DEPTH; }
+// 0 off the stairs up, 1 at the top step; the eye rises as you climb (the flight rises from its open side, upBox.dir)
+function upProgress() {
+  const b = upBox;
+  if (!b || player.x < b.x0 || player.x > b.x1 || player.z < b.z0 || player.z > b.z1) return 0;
+  const t = b.dir > 0 ? (b.z1 - player.z) / (b.z1 - b.z0) : (player.z - b.z0) / (b.z1 - b.z0);
+  return Math.max(0.02, Math.min(1, t));
+}
+function eyeY() { return player.eye - stairProgress() * STAIR_DEPTH + upProgress() * UP_RISE; }
 
-let sealedMsgT = 0;
+let sealedMsgT = -1e4;   // (so the first 'sealed' message is never held back by a page that has only just loaded)
+function sealedUp() { if (performance.now() - sealedMsgT > 2500) { sealedMsgT = performance.now(); flash('The way back is sealed.', 'bad'); } }
 function checkStairs() {
   if (floor.boss && enemies.some(e => e.boss && !e.dead) && stairProgress() > 0.25) {
     player.z = stairBox.z0 - 0.45; player.vz = 0;
-    if (performance.now() - sealedMsgT > 2500) { sealedMsgT = performance.now(); flash('Sealed until the warlord falls.', 'bad'); }
+    if (performance.now() - sealedMsgT > 2500) { sealedMsgT = performance.now(); flash('The way down is sealed until the boss falls.', 'bad'); }
     return;
+  }
+  if (coop.on && coop.stairs()) return;                            // co-op: both players take the stairs together; going back up is sealed (js/net/coop.js)
+  // Climbing back up works only into floors still cached (a floor you left is never rebuilt); from floor 1 it leads to the previous stage's safe room.
+  const up = upProgress();
+  if (up > 0.25) {
+    const dest = floorNum > 1 ? floorCache[floorNum - 1] : stageCaches[stageNum - 1] && stageCaches[stageNum - 1][MAX_FLOOR];
+    if (!dest) { player.z = upBox.dir > 0 ? upBox.z1 + 0.45 : upBox.z0 - 0.45; player.vz = 0; sealedUp(); return; }
+    if (up >= 0.85) { if (floorNum > 1) changeFloor(floorNum - 1, 'up'); else changeStage(stageNum - 1, 'up'); return; }
   }
   if (stairProgress() < 0.85) return;
   // Floor 5 of a stage is its boss arena. Its stairs lead OUT of the stage, so
   // taking them is a stage change, not a floor change - and the last stage's
   // stairs are the end of the run.
-  if (floorNum < MAX_FLOOR) changeFloor(floorNum + 1, 'down');
-  else if (stageNum < FINAL_STAGE) enterStage(stageNum + 1);
-  else endRun(true);
+  if (floorNum < MAX_FLOOR && stageNum !== FINAL_STAGE) changeFloor(floorNum + 1, 'down');
+  else enterNextStage();
 }
 
 function reveal() {
@@ -588,31 +677,57 @@ function discoverEnemiesInView() {
   }
 }
 
+// Respawns (upgrades' rules), on every floor but the boss arena: each kill of an ordinary guard (not a mimic, summon, quest target or escaped thief) queues a
+// timer of respawnMin + rnd * respawnSpan seconds in respawnQ (seeded gameRng, kept per floor in the floor cache). A due timer spawns one replacement walking an
+// unaware patrol, only while fewer than baseGuards live, in a room that takes spawns, not the player's, under its cap, out of line of sight, respawnMinDist
+// metres away and 6 m from any other enemy. No room fits: retry in 8 s. Off in co-op (the replacement would exist on one machine only).
 function updateRespawn(dt) {
-  if (floorNum < 3 || floor.boss) return;
-  respawnT -= dt;
-  if (respawnT > 0) return;
-  respawnT = 40 + Math.random() * 35;
-  if (enemies.filter(e => !e.dead && !e.T.mimic).length >= Math.ceil(baseGuards * 1.4)) return;
-  const open = floor.rooms.filter(r => !r.locked);
-  const homes = open.filter(r => r !== floor.rooms[0]
-    && Math.hypot((r.cx + 0.5) * TILE - player.x, (r.cy + 0.5) * TILE - player.z) > 26
-    && !hasLOS(floor, player.x, player.z, (r.cx + 0.5) * TILE, (r.cy + 0.5) * TILE));
-  if (!homes.length) { respawnT = 8; return; }
-  const pick = arr => arr[Math.floor(Math.random() * arr.length)];
-  const a = roomPoint(floor, pick(homes), Math.floor(Math.random() * 8));
-  const b = roomPoint(floor, pick(open), Math.floor(Math.random() * 8));
-  const e = new Enemy({ x: a.x, y: a.y, route: [a, b], seed: (Math.random() * 4294967296) >>> 0, home: 0 }, floor, stage, theme, squad);
-  e.resp = true;
-  stage.scene.add(e.mesh);
-  enemies.push(e);
+  if (typeof coop !== 'undefined' && coop.on) return;
+  if (floor.boss) return;
+  for (let i = 0; i < enemies.length; i++) {
+    const e = enemies[i];
+    if (!e.dead || e.rq) continue;
+    e.rq = true;                                      // counted once, whatever happens to the body
+    if (!e.boss && !e.T.mimic && !e.minion && !e.isAlly && !e.escaped && !e.spec.mini && !e.spec.qguard && e.type !== 'sackthief') respawnQ.push(TUNE.respawnMin + gameRng() * TUNE.respawnSpan);
+  }
+  for (let i = respawnQ.length - 1; i >= 0; i--) {
+    respawnQ[i] -= dt;
+    if (respawnQ[i] > 0) continue;
+    if (trySpawnGuard()) respawnQ.splice(i, 1); else respawnQ[i] = 8;
+  }
 }
-
+function trySpawnGuard() {
+  let alive = 0; for (let i = 0; i < enemies.length; i++) { const e = enemies[i]; if (!e.dead && !e.T.mimic && !e.minion) alive++; }
+  if (alive >= baseGuards) return false;
+  const pRoom = roomOf(floor, player.tileX, player.tileY), minD2 = TUNE.respawnMinDist ** 2, w = floor.w;
+  const ok = floor.rooms.filter((r, i) => spawnRoom(r, i) && r !== pRoom && roomTiles(floor, r).length);
+  for (let n = ok.length; n > 0;) {                   // rooms in random order
+    const j = Math.floor(gameRng() * n), r = ok[j]; ok[j] = ok[--n]; ok[n] = r;
+    let held = 0; for (let i = 0; i < enemies.length; i++) { const e = enemies[i]; if (!e.dead && e.x >= r.x * TILE && e.x < (r.x + r.w) * TILE && e.z >= r.y * TILE && e.z < (r.y + r.h) * TILE) held++; }
+    const tiles = roomTiles(floor, r);
+    if (held >= roomCap(r) || !tiles.length) continue;
+    for (let t = 0; t < 10; t++) {
+      const c = tiles[Math.floor(gameRng() * tiles.length)], x = (c.x + 0.5) * TILE, z = (c.y + 0.5) * TILE;
+      if (floor.tiles[c.y * w + c.x] !== T_FLOOR || floor.blocked[c.y * w + c.x]) continue;
+      if ((x - player.x) ** 2 + (z - player.z) ** 2 <= minD2 || hasLOS(floor, player.x, player.z, x, z)) continue;
+      let near = false;
+      for (let i = 0; i < enemies.length && !near; i++) { const e = enemies[i]; near = !e.dead && (e.x - x) ** 2 + (e.z - z) ** 2 < 36; }
+      if (near) continue;
+      const others = ok.length > 1 ? ok.filter(q => q !== r) : [r], bt = roomTiles(floor, others[Math.floor(gameRng() * others.length)]), b = bt.length ? bt[Math.floor(gameRng() * bt.length)] : c;   // patrol on to a random spot in one of the other eligible rooms
+      const e = new Enemy({ x: c.x, y: c.y, route: [{ x: c.x, y: c.y }, { x: b.x, y: b.y }], seed: (gameRng() * 4294967296) >>> 0, type: respawnType(theme.name, floorNum, gameRng) }, floor, stage, theme, squad);
+      e.resp = true;                                  // pays only xpRespawn of its XP
+      stage.scene.add(e.mesh); enemies.push(e);
+      return true;
+    }
+  }
+  return false;
+}
 // ---------------------------------------------------------------------------
 //  Input
 // ---------------------------------------------------------------------------
 function begin() {
   if (state === 'won' || state === 'dead') { location.search = '?seed=' + ((Math.random() * 4294967296) >>> 0); return; }
+  if (!session.started && !coop.beforeStart()) return;                 // co-op lobby: only the host's Start begins the run (js/net/coop.js)
   state = 'play'; session.started = true;
   el('start').classList.remove('on');
   el('pause').classList.remove('on');
@@ -632,11 +747,11 @@ function pressAction(code) {
 addEventListener('keydown', e => {
   if (!e.repeat && e.code === 'Backquote') setDev(!dev.on);
   if (dev.on && !e.repeat && state === 'play') {
-    if (e.code === 'KeyN') { if (floorNum < MAX_FLOOR) changeFloor(floorNum + 1, 'down'); else if (stageNum < FINAL_STAGE) enterStage(stageNum + 1); else endRun(true); }
+    if (e.code === 'KeyN') { if (floorNum < MAX_FLOOR && stageNum !== FINAL_STAGE) changeFloor(floorNum + 1, 'down'); else if (stageNum < FINAL_STAGE) enterStage(stageNum + 1); else endRun(true); }
     if (e.code === 'KeyJ') explored.fill(1);
   }
   const slot = [KEYS.slot1, KEYS.slot2, KEYS.slot3, KEYS.slot4].indexOf(e.code);
-  if (state === 'play' && !e.repeat && slot >= 0) {
+  if (state === 'play' && !e.repeat && slot >= 0 && !coop.down) {
     const msg = inv.use(slot);
     if (msg) flash(msg, 'good');
     if (inv.swapT > 0) cb.atk = null;
@@ -663,8 +778,82 @@ addEventListener('resize', () => stage.resize());
 function setDev(on) {
   dev.on = on;
   el('dev').style.display = on ? 'block' : 'none';
+  tunePanel.show(on);                       // the dev tuning panel (js/ui/tune.js)
   if (on) inv.hp = inv.maxHp;
 }
+
+// ---------------------------------------------------------------------------
+//  Floating names (bosses and named mini-bosses)
+// ---------------------------------------------------------------------------
+//  upgrades drew these as one sprite (and one SpriteMaterial) per name. Here they are plain DOM labels in one fixed overlay, moved each frame to
+//  where the head projects on screen: no sprite, no material, no shader program. A label shows only for a living enemy you have line of sight to.
+const TAG_RANGE = 28;
+let tagLayer = null; const tagEls = [];
+function nameTag(e, name, color) { e.tagText = name; e.tagColor = color; }
+function nameTagOf(e) {                                  // the name an enemy carries, if any: a boss's own, or a quest mini-boss's
+  if (e.boss && e.def) nameTag(e, e.def.name, e.def.color || '#ffd23a');
+  else if (e.spec && e.spec.mini) nameTag(e, e.spec.mini.name, e.type === 'wanted' ? '#ffd23a' : '#ff9a6a');
+}
+const _tagV = new THREE.Vector3();
+function updateNameTags() {
+  if (!tagLayer) {
+    tagLayer = document.createElement('div'); tagLayer.className = 'hud'; tagLayer.id = 'nameTags'; tagLayer.style.inset = '0'; tagLayer.style.overflow = 'hidden';
+    document.body.appendChild(tagLayer);
+  }
+  let n = 0;
+  const av = typeof coopS !== 'undefined' && coop.on ? coopS.av : null;        // co-op: the partner's avatar carries its name too (it is not in `enemies`)
+  if (state === 'play') for (let ei = 0, en = enemies.length + (av ? 1 : 0); ei < en; ei++) {
+    const e = ei < enemies.length ? enemies[ei] : av;
+    if (!e.tagText || e.dead || e.gone || !e.mesh.visible) continue;
+    const d = Math.hypot(e.x - player.x, e.z - player.z);
+    if (d > TAG_RANGE || !hasLOS(floor, player.x, player.z, e.x, e.z)) continue;
+    _tagV.set(e.x, (e.boss && e.body && e.body.tagY ? e.body.tagY : (e.markerY || 2.2) + 0.35) * e.scale + (e.boss ? e.alt || 0 : 0), e.z).project(camera);   // (a boss model: upgrades' tagY)
+    if (_tagV.z > 1 || Math.abs(_tagV.x) > 1.1 || Math.abs(_tagV.y) > 1.1) continue;
+    let t = tagEls[n];
+    if (!t) { t = tagEls[n] = document.createElement('div'); t.style.cssText = 'position:absolute;transform:translate(-50%,-100%);font:bold 15px system-ui,sans-serif;white-space:nowrap;text-shadow:0 0 4px #000,0 0 2px #000,1px 1px 2px #000'; tagLayer.appendChild(t); }
+    if (t.textContent !== e.tagText) t.textContent = e.tagText;
+    t.style.color = e.tagColor; t.style.display = 'block';
+    t.style.left = ((_tagV.x * 0.5 + 0.5) * innerWidth).toFixed(1) + 'px'; t.style.top = ((-_tagV.y * 0.5 + 0.5) * innerHeight).toFixed(1) + 'px';
+    t.dataset.of = e.tagText; n++;
+  }
+  for (let i = n; i < tagEls.length; i++) tagEls[i].style.display = 'none';
+  return n;
+}
+
+// ---------------------------------------------------------------------------
+//  Frozen Chapel footprints
+// ---------------------------------------------------------------------------
+//  The last PRINT_N steps you took in the snow. The state is a ring of {x, z, t, id} (guards read it: Enemy.followPrints). The marks are one batched
+//  mesh of PRINT_N flat quads, one per bone of the ordinary world material (the same program as everything else), laid by writing that bone's matrix
+//  and hidden by scaling it to nothing. Numbers: theme.mechanic.TUNE (printAge, printSusp, printGap, printSight).
+const PRINT_N = 8;
+let printT = 0;                                          // seconds of play, for the age of a print
+let gameT = 0;                                           // seconds of play, for the rune circle's flare (mechanics.js updateRunes)
+function buildPrints() {
+  const b = new Batch(64), st = styles();
+  for (let i = 0; i < PRINT_N; i++) { b.bone_(i + 1); b.alpha_(0.5).plate(0.17, 0.34, st.flat, rgb(0x2a3a4c), 0, 0.03, 0); }   // upgrades: prints are 0.5
+  const mat = stage.makeMaterial(), mesh = new THREE.Mesh(b.finish(), mat);
+  mesh.frustumCulled = false; mesh.userData.ownMat = true;
+  for (const m of mat.uniforms.uBones.value) m.makeScale(0, 0, 0);
+  world.group.add(mesh);
+  return { list: Array.from({ length: PRINT_N }, () => ({ x: 0, z: 0, t: -1e9, id: 0 })), next: 0, id: 0, lx: 1e9, lz: 1e9, side: 1, chk: 0, bones: mat.uniforms.uBones.value };
+}
+function layPrint(P, fx, fz, x = player.x, z = player.z) {   // (fx, fz): the unit direction walked; (x, z): who walked
+  const p = P.list[P.next], rx = -fz, rz = fx;
+  p.x = x; p.z = z; p.t = printT; p.id = ++P.id;
+  const m = P.bones[P.next + 1];
+  m.makeRotationY(Math.atan2(-fx, -fz)); m.setPosition(x + rx * 0.12 * P.side, 0, z + rz * 0.12 * P.side);
+  P.side = -P.side; P.next = (P.next + 1) % PRINT_N;
+}
+function updatePrints(dt) {
+  const P = floor.prints, T = theme.mechanic.TUNE, vl = Math.hypot(player.vx, player.vz);
+  if (vl > 0.5 && Math.hypot(player.x - P.lx, player.z - P.lz) >= T.printGap) { layPrint(P, player.vx / vl, player.vz / vl); P.lx = player.x; P.lz = player.z; }
+  if ((P.chk -= dt) > 0) return;
+  P.chk = 0.5;                                           // twice a second: wipe the prints that have faded
+  for (let i = 0; i < PRINT_N; i++) if (P.list[i].t > -1e8 && printT - P.list[i].t > T.printAge) { P.list[i].t = -1e9; P.bones[i + 1].makeScale(0, 0, 0); }
+}
+
+// Jungle brush (an enemy in brush drawn faint and off the map): updateBrush in js/game/mechanics.js.
 
 // ---------------------------------------------------------------------------
 //  Frame
@@ -715,24 +904,30 @@ function frameBody(now) {
   Sfx.update(dt);                 // music state: cheap every frame, real work 4x a second
 
   if (state === 'play') {
-    player.update(dtRaw, floor);
+    player.mobs = enemies;          // living guards are solid circles to the player (Player.slideOffProps); `enemies` is reassigned per floor
+    if (coop.on) coop.tick(dt);     // co-op: send my state, show the partner, run the stair gate, the revive and the snapshots (js/net/coop.js)
+    if (!coop.down) player.update(dtRaw, floor);   // (down: no movement, no search, no fighting, until the partner revives you)
     // Footsteps are driven by distance walked, not by a timer, so they stay in
     // step with the legs at any speed and stop dead when you do.
     Sfx.walk(dt, Math.hypot(player.vx || 0, player.vz || 0), player.sprinting, player.crouching);
     inv.update(dt);
-    updateSearch(dt);
-    updateCombat(dt);
+    if (!coop.down) { updateSearch(dt); updateDrops(dt); }
+    if (!coop.down) updateCombat(dt);
     updateRespawn(dt);
     updateStones(dt);
     updateHazards(dt);              // before the shots: updateShots uploads the buffer the bombs are drawn in
     updateShots(dt);
+    bossLanesUpdate(dt); bossPuddlesUpdate(dt);     // the pure state of the ice and the ale (core/bossdefs.js); the decals fade on their own clock
     if (bossFx) bossFx.update(dt);
+    bossShadowSync(enemies);        // a boss's floor shadow (js/gfx/bossfx.js)
     world.bones.update(dt);
+    gameT += dt;                    // the clock the Final Chamber's rune circle flares by
+    updateMovers(dt);               // the Library's sliding shelves (js/game/mechanics.js)
 
     const events = pending.splice(0);
     for (const n of events) if (n.src) rings.push({ x: n.x, z: n.z, r: n.r, t: 0 });
-    if (pulse > 0) { events.push({ x: player.x, z: player.z, r: pulse, src: null }); rings.push({ x: player.x, z: player.z, r: pulse, t: 0 }); }
-    if (player.noiseRadius > 0) events.push({ x: player.x, z: player.z, r: player.noiseRadius, src: null });
+    mechNoise(events, pulse);        // the player's own noise with the theme's rules (js/game/mechanics.js)
+    updateAssist(pulse, dt);         // the noise symbol, and in Easy mode the vision fans and hearing ring (js/game/assist.js)
     pulse = 0;
     // `noise` is how the brains talk back to the world: a sound they made, or
     // a projectile they loosed. Both are things the simulation does on their
@@ -740,50 +935,33 @@ function frameBody(now) {
     const noise = {
       events,
       emit: (x, z, r, src) => pending.push({ x, z, r, src }),
-      shoot: o => {
-        if (!o || !o.from) return false;
-        const e = o.from;
-        const sx = o.x !== undefined ? o.x : e.x, sz = o.z !== undefined ? o.z : e.z;
-        const sy = o.y !== undefined ? o.y : 1.25;
-        // Where this one is aimed. A lobbed shot has its own landing spot;
-        // everything else goes where the creature is facing, turned by `fan`
-        // - which is what makes a ring of shots a ring and an arc an arc
-        // rather than every shot in a volley travelling the same line.
-        let tx, tz;
-        if (o.tx !== undefined) { tx = o.tx; tz = o.tz; }
-        else {
-          const a = e.yaw + (o.fan || 0), d = 14;
-          tx = e.x - Math.sin(a) * d; tz = e.z - Math.cos(a) * d;
-        }
-        const from = { x: sx, y: sy, z: sz }, kind = PROJ_KINDS[o.kind] ? o.kind : 'hex';
-        const dmg = TUNE.enemyDmg * (e.dmgMul || 1) * (o.dmg || 1);
-        if (o.time) {                            // a fireball: onto its ring, `time` s from now
-          fireShot(from, kind, 0, tx, 0.05, tz, e, dmg, { time: o.time, grav: 5, mv: o.mv, ring: o.ring });
-        } else if (o.mv && o.mv.puddle) {        // a bottle: lobbed to the floor at your range
-          const d = Math.hypot(player.x - sx, player.z - sz), a = e.yaw + (o.fan || 0);
-          fireShot(from, kind, 0, e.x - Math.sin(a) * d, 0.05, e.z - Math.cos(a) * d, e, dmg,
-                   { time: Math.max(0.3, d / (o.speed || 12)), grav: 6, mv: o.mv });
-        } else fireShot(from, kind, o.speed || 14, tx, sy - 0.1, tz, e, dmg, { mv: o.mv });
-        return true;
-      },
+      shoot: spawnEnemyShot,
+      prints: floor.prints || null, pt: floor.prints ? theme.mechanic.TUNE : null, t: printT,   // the Frozen Chapel's footprints (Enemy.followPrints)
     };
-
-    squad.assign(enemies, player.x, player.z);
+    printT += dt;
+    if (floor.prints) updatePrints(dt);
+    // Co-op: the squad brain and every guard's AI run on the HOST only. The guest's enemies are puppets of the host's snapshots (coop.enemies -> coopPuppets).
+    if (!coop.guest) squad.assign(enemies, player.x, player.z, coop.on && coopS.rp.on && !coopS.rp.down ? coopS.rp : undefined);
+    updateBrush();
     let anyAlert = false;
-    for (const e of enemies) {
+    if (coop.on) {
+      coop.enemies(dt, noise);                // the host's guards each pick a player to hunt (coop.js), the guest only follows the snapshots
+      for (const e of enemies) if (!e.dead && e.state === 'alert') { anyAlert = true; break; }
+    } else for (const e of enemies) {
       const zone = e.update(dt, player, noise, enemies, world.lightMap);
       if (zone) resolveEnemyAttack(e, zone);
       // A shot the brain decided on last tick becomes a real projectile here,
       // aimed at where you are now rather than where you were when it started
       // drawing - so stepping aside during the wind-up actually works.
       if (e.shoot) {
-        fireShot({ x: e.x, y: 1.0 * e.scale + 0.25, z: e.z }, e.shoot.kind, e.shoot.speed,
-                 player.x, player.eye - 0.25, player.z, e, TUNE.enemyDmg * e.dmgMul * 0.75);
+        spawnEnemyShot({ from: e, kind: e.shoot.kind, speed: e.shoot.speed, y: 1.35 * e.scaleK });
         e.shoot = null;
       }
       if (!e.dead && e.state === 'alert') anyAlert = true;
     }
-    squad.update(dt, anyAlert);
+    if (!coop.guest) separateBodies(enemies, player, floor);   // the hard pass: after the brains and the squad's steering, bodies are solid (guards vs guards, guards vs you); a guest's puppets sit where the host put them
+    if (!coop.guest) squad.update(dt, anyAlert);
+    goneBodies();                       // bodies 30 s dead leave the scene, and the corpse alarm with them
     if (allyRun) allyStep(dt, noise);
     if (prisonerWalk) prisonerStep(dt);
     checkShopSight();
@@ -815,9 +993,11 @@ function frameBody(now) {
     camera.position.y -= s * 2;
   }
   camera.updateMatrixWorld();
+  if (world.sky) world.material.uniforms.uBones.value[world.sky].makeTranslation(camera.position.x, camera.position.y, camera.position.z);   // the sky dome rides along with the camera
 
   // enemy bones need the camera to aim their markers
   for (const e of enemies) e.sync(0.0001, camera);
+  updateNameTags();
 
   updateViewmodel(dt);
 
@@ -844,9 +1024,10 @@ function frameBody(now) {
   if (fpsAcc > 0.5) { fps = Math.round(fpsN / fpsAcc); fpsAcc = 0; fpsN = 0;
     HUD.setPerf(`${fps} fps · ${world.stats.draws + enemies.length + 1} draws · 2 shaders · 2 textures`); }
 
+  if (!NORENDER) qualityTick(gap);   // adaptive quality (js/game/assist.js, core/perf.js): the real frame time, so a hitch is seen as a spike
   stage.render(t);
 }
-requestAnimationFrame(frame);
+if (!NORENDER || params.has('raf')) requestAnimationFrame(frame);
 
 // A small, honest hook for debugging and automated checks: `state` is a real
 // accessor onto the loop's own variable, not a copy, so setting it actually

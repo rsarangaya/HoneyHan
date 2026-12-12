@@ -16,6 +16,7 @@ class Player {
     this.sprinting = false;
     this.keys = {};
     this.props = [];
+    this.mobs = [];           // the floor's guards: living ones are solid circles too (radius e.r); main.js points this at the live list each frame
     this.speedMul = 1;
     this.slipT = 0; this.slipRate = 2.2;      // seconds of sliding left (ice), and how fast you can steer meanwhile
     this.canSprint = true;
@@ -67,17 +68,23 @@ class Player {
     return false;
   }
 
+  // Props are circles, and so are living guards (this.mobs): walking into one pushes you out along its surface.
   slideOffProps(floor) {
-    for (let pass = 0; pass < 2; pass++) for (const p of this.props) {
-      if (p.r <= SMALL_PROP) continue;
-      const dx = this.x - p.x, dz = this.z - p.z, min = this.radius + p.r, d2 = dx * dx + dz * dz;
-      if (d2 >= min * min || d2 < 1e-8) continue;
-      const d = Math.sqrt(d2), nx = dx / d, nz = dz / d;
-      const px = p.x + nx * min, pz = p.z + nz * min;
-      if (!Player.wallHit(floor, px, pz, this.radius)) { this.x = px; this.z = pz; }
-      const into = this.vx * nx + this.vz * nz;
-      if (into < 0) { this.vx -= into * nx; this.vz -= into * nz; }
+    const props = this.props, mobs = this.mobs;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < props.length; i++) this.slideOff(floor, props[i]);
+      for (let i = 0; i < mobs.length; i++) if (!mobs[i].dead && !mobs[i].gone) this.slideOff(floor, mobs[i]);
     }
+  }
+  slideOff(floor, p) {
+    if (p.r <= SMALL_PROP) return;
+    const dx = this.x - p.x, dz = this.z - p.z, min = this.radius + p.r, d2 = dx * dx + dz * dz;
+    if (d2 >= min * min || d2 < 1e-8) return;
+    const d = Math.sqrt(d2), nx = dx / d, nz = dz / d;
+    const px = p.x + nx * min, pz = p.z + nz * min;
+    if (!Player.wallHit(floor, px, pz, this.radius)) { this.x = px; this.z = pz; }
+    const into = this.vx * nx + this.vz * nz;
+    if (into < 0) { this.vx -= into * nx; this.vz -= into * nz; }
   }
 
   update(dt, floor) {
@@ -133,6 +140,8 @@ class Player {
       if (!this.blocked(floor, dx, this.z)) this.x = dx;
       if (!this.blocked(floor, this.x, dz)) this.z = dz;
       this.vx = this.vz = 0;
+      const mobs = this.mobs;                                  // a dash cannot pass a guard either
+      for (let i = 0; i < mobs.length; i++) if (!mobs[i].dead && !mobs[i].gone) this.slideOff(floor, mobs[i]);
       return;
     }
     const nx = this.x + this.vx * STEP;

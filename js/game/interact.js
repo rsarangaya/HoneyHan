@@ -60,6 +60,7 @@ function targetInfo(o) {
 const SEARCH_NOISE = { chest: 3, vaultchest: 3, barrel: 4, rubble: 4, pantry: 3, door: 5, sarcophagus: 6, well: 4, cage: 3, anvil: 3, crate: 4 };
 
 function updateSearch(dt) {
+  if (coop.on && coop.revivePrompt()) { search = null; return null; }   // beside a downed partner the interact key revives (js/net/coop.js)
   const target = lookTarget();
   const info = target && targetInfo(target);
   const holding = player.keys[KEYS.interact];
@@ -145,6 +146,7 @@ function breakPotions(drops) {
 }
 
 function finishSearch(o, smashed) {
+  if (o.p.busy) return;                                          // co-op: the partner is emptying this one
   if (o.p.kind === 'merchant') { player.keys[KEYS.interact] = false; shopUI.open(); return; }
   if (o.p.kind === 'altar') { player.keys[KEYS.interact] = false; dealUI.open(o); return; }
   if (o.p.kind === 'prayer') { player.keys[KEYS.interact] = false; pray(o); return; }
@@ -156,19 +158,21 @@ function finishSearch(o, smashed) {
     discover('enemy:mimic', 'Mimic');
     flash('It is a MIMIC!', 'bad');
     addLog('The chest was a mimic!', 'bad');
+    if (coop.guest) coop.mimicWake(o);                           // the host owns the mimic: it wakes there
     return;
   }
   if (o.p.kind === 'door') {
     loud(SEARCH_NOISE.door);
+    if (theme.doors && theme.doors.noise) loud(theme.doors.noise);   // upgrades: an ice seal shatters loudly (8 m), a gate grinds (7 m); the loudest of the two counts
     inv.remove(inv.pack.find(i => i.type === 'key' && i.lock === o.p.lock));
-    openDoor(o);
+    openDoor(o); if (coop.on) coop.opened(o);
     flash(`The ${o.p.room} is open.`, 'good');
     questDoorOpened(o);
     return;
   }
 
-  const chest = o.p.kind === 'chest';
-  let noise = (SEARCH_NOISE[o.p.kind] || 3) + (chest ? 0.5 * (o.p.tier | 0) : 0);
+  const chest = o.p.kind === 'chest', unlocked = chest && o.p.locked;
+  let sprung = false, noise = (SEARCH_NOISE[o.p.kind] || 3) + (chest ? 0.5 * (o.p.tier | 0) : 0);
   if (chest && o.p.locked) {
     if (smashed) noise = 0;                                    // the blows were loud already
     else {
@@ -181,13 +185,16 @@ function finishSearch(o, smashed) {
   } else if (chest && o.p.trap) {
     const kind = o.p.trap; o.p.trap = null; discover('chest:trap', 'Trapped chests');
     if (player.crouching) { noise = 0; flash('You disarm the trap.', 'good'); }
-    else springTrap(kind, o);
+    else { sprung = true; springTrap(kind, o); }
     if (state === 'dead') return;
   }
+  if (coop.host && chest && !o.p.locked) coop.propState(o);    // the padlock and tripwire go on the guest's screen too
   loud(noise);
+  watchedSearch(o);                                            // the Market's stallkeepers
   if (chest) discover('item:chest', 'Chests');
   Sfx.play(chest ? 'chest' : 'pickup');
 
+  if (coop.guest) return coop.requestLoot(o, !!smashed, !!unlocked, sprung);   // co-op: the host alone owns what is inside
   let drops = propDrops(o);
   const got = [], left = [], notes = [];
   if (smashed && !o.p.left) {                                  // smashing a lock rattles what is inside
@@ -208,6 +215,7 @@ function finishSearch(o, smashed) {
   else {
     o.p.opened = true;
     if (o.bone) world.bones.open(o.bone, o.p.kind === 'sarcophagus' ? 0.7 : 1.7);
+    if (coop.on) coop.opened(o);
   }
   let msg = got.length ? 'Found ' + got.join(', ') : left.length ? '' : 'Nothing worth taking';
   if (notes.length) msg += (msg ? ' ' : '') + `(${notes.join(', ')})`;
@@ -217,11 +225,12 @@ function finishSearch(o, smashed) {
 function openDoor(o) {
   Sfx.play('door');
   floor.tiles[o.p.y * floor.w + o.p.x] = T_FLOOR;
+  relight(o.p.x, o.p.y);                                    // the shut door stopped the baked light: let it through now
   o.p.opened = true;
   for (const n of [o.bone, ...(o.extra || [])]) world.bones.open(n, 0.6);
   if (theme.doors && theme.doors.style === 'spore') {       // the Cellar's spore seal puffs as it gives way
     const T = theme.mechanic.TUNE;
-    spawnCloud(o.x, o.z, T.puffR, T.puffDur, T.puffDaze, true);
+    coop.mute = true; spawnCloud(o.x, o.z, T.puffR, T.puffDur, T.puffDaze, true); coop.mute = false;   // (the guest opens the same door itself and has its own cloud)
   }
 }
 
@@ -231,6 +240,7 @@ function openSafeDoor() {
   if (!s || s.open) return;
   s.open = true;
   floor.tiles[s.door.y * floor.w + s.door.x] = T_SAFEDOOR;      // open to you, still a wall to them
+  relight(s.door.x, s.door.y);
   if (world.safeBone) world.bones.open(world.safeBone, 0.4);
   Sfx.play('door');
 }

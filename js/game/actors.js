@@ -6,14 +6,14 @@
 
 // Steps from (sx, sy) to every reachable tile, -1 where unreachable.
 function floodDist(f, sx, sy, out) {
-  const { w } = f, st = f.stairs;
+  const { w } = f, st = f.stairs, up = f.up;
   out.fill(-1);
   const q = [sy * w + sx]; out[q[0]] = 0;
   for (let qi = 0; qi < q.length; qi++) {
     const i = q[qi], x = i % w, y = (i / w) | 0;
     for (const [dx, dy] of DIR4) {
       const nx = x + dx, ny = y + dy, ni = ny * w + nx;
-      if (wallAt(f, nx, ny) || out[ni] >= 0 || f.blocked[ni] === 1 || (nx === st.x && ny === st.y)) continue;
+      if (wallAt(f, nx, ny) || out[ni] >= 0 || f.blocked[ni] === 1 || (nx === st.x && ny === st.y) || (up && nx === up.x && ny === up.y)) continue;
       out[ni] = out[i] + 1; q.push(ni);
     }
   }

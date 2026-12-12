@@ -34,9 +34,13 @@ const GRADES = {
 };
 
 class Stage {
-  constructor(canvas, settings) {
+  constructor(canvas, settings, opts = {}) {
     this.settings = settings;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+    // headless (?norender=1): no WebGL context at all. The stub answers only what this class asks of a renderer.
+    this.headless = !!opts.headless;
+    this.renderer = this.headless
+      ? { capabilities: { isWebGL2: false, getMaxAnisotropy: () => 1 }, setPixelRatio() {}, setSize() {}, setClearColor() {}, setRenderTarget() {}, clear() {}, render() {} }
+      : new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
     this.renderer.autoClear = true;
     this.renderer.setClearColor(0x000000, 1);
 
@@ -108,6 +112,7 @@ class Stage {
     for (const k in this.shared) u[k] = this.shared[k];      // shared by reference
     u.uBones = { value: Array.from({ length: MAX_BONES }, () => new THREE.Matrix4()) };
     u.uBoneTint = { value: Array.from({ length: MAX_BONES }, () => new THREE.Vector4(1, 1, 1, 0)) };
+    u.uOpacity = { value: 1 };                               // per material, so one creature fades without touching the rest
     const m = new THREE.ShaderMaterial({
       uniforms: u, vertexShader: SURFACE_VERT, fragmentShader: SURFACE_FRAG,
       transparent, depthWrite, side,
@@ -117,7 +122,7 @@ class Stage {
   }
 
   applyQuality() {
-    const q = QUALITY[this.settings.quality] || QUALITY.medium;
+    const q = QUALITY[qualityKey(this.settings)] || QUALITY.medium;   // qualityKey (core/perf.js): the chosen preset, or one lower per Auto level
     this.q = q;
     this.atlas.anisotropy = Math.min(q.aniso, this.renderer.capabilities.getMaxAnisotropy());
     this.atlas.needsUpdate = true;
@@ -137,6 +142,7 @@ class Stage {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    if (this.headless) { this.rw = rw; this.rh = rh; return; }   // no render targets without a GL context
 
     const mk = (tw, th) => new THREE.WebGLRenderTarget(tw, th, {
       minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
@@ -216,6 +222,7 @@ class Stage {
     this.shared.uTime.value = t;
     this.postMat.uniforms.uTime.value = t;
     this.camera.getWorldPosition(this.shared.uCamPos.value);
+    if (this.headless) return;
 
     const r = this.renderer, p = this.postMat.uniforms;
     r.setRenderTarget(this.sceneRT);
@@ -265,6 +272,7 @@ const SETTINGS_STORE = 'honeyhan-reforged-settings-1';
 const settings = {
   quality: 'medium', fov: 78, sensitivity: 1.0, grain: true,
   headbob: true, shake: true, hints: true, minimap: true,
+  autoQuality: true, autoLevel: 0,   // W12: Auto drops below `quality` when frames are slow (core/perf.js); autoLevel is where it last settled
 };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_STORE)) || {}); } catch (e) {}
 function saveSettings() { try { localStorage.setItem(SETTINGS_STORE, JSON.stringify(settings)); } catch (e) {} }

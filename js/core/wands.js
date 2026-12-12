@@ -56,19 +56,6 @@ function nearestOther(e, list, maxD, skip) {
 const rageVictims = (list, x, z) => list.filter(o => !o.dead && !o.boss && !(o.dormant && o.T.mimic) && Math.hypot(o.x - x, o.z - z) <= RAGE.radius);
 
 const rollWandKind = rng => { const ks = Object.keys(WANDS).filter(k => !WANDS[k].legendary), w = [25, 25, 15, 20, 15]; let r = rng() * w.reduce((a, b) => a + b, 0); for (let i = 0; i < ks.length; i++) { r -= w[i]; if (r < 0) return ks[i]; } return ks[0]; };
-// A simple glowing orb for enemy bolts (hex, thorn, curse, dart): one shared geometry and one shared material pair per colour, so a shot allocates only its two meshes.
-const BOLT_SHARED = {};
-function makeBoltMesh(color) {
-  const g = new THREE.Group();
-  let s = BOLT_SHARED[color];
-  if (!s) {
-    const c = new THREE.Color(color), sg = new THREE.SphereGeometry(0.11, 8, 6), hg = new THREE.SphereGeometry(0.2, 8, 6), cm = new THREE.MeshBasicMaterial({ color: c }), hm = new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.35 });
-    for (const o of [sg, hg, cm, hm]) o.userData.shared = true;
-    s = BOLT_SHARED[color] = { sg, hg, cm, hm };
-  }
-  g.add(new THREE.Mesh(s.sg, s.cm)); g.add(new THREE.Mesh(s.hg, s.hm));
-  return g;
-}
 
 // ---- wand visuals: pooled bolts, impact flashes and one expanding ring (per floor group, see main.js castWand / updateArrows) ----
 // Bolts: a glowing core, a soft halo and a comet tail, built once per wand kind and reused; the group is turned to face its flight direction when it is

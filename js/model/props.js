@@ -125,6 +125,7 @@ function drawProp(b, p, theme, bones) {
       if (p.holdsKey) b.box(0.06, 0.06, 0.06, st.flameHot, rgb(0xffe060), 0, 0.5 * s + 0.13, 0.34 * s);
       if (p.locked) b.box(0.13, 0.15, 0.07, st.iron, rgb(0xb8bec8), 0, 0.38 * s, 0.36 * s);          // a padlock
       if (p.trap) b.box(0.92 * s, 0.014, 0.014, st.cloth, rgb(0x7a2a20), 0, 0.09, 0.4 * s);          // a faint tripwire
+      if ((p.tier | 0) === 4) { b.alpha_(0.16); b.cyl(0, 0.55, 1.3, 14, surf('flat', 0.6), rgb(0xffd060), 0, 0.95, 0); b.alpha_(1); }   // a golden hoard glows (upgrades: an open cone at 0.16)
       // the lid gets its own bone so it can swing open without a new draw call
       bone = bones.alloc(pos.x, 0, pos.z, yaw, { hinge: [0, 0.5 * s, -0.325 * s], max: -1.2 });
       b.bone_(bone);
@@ -275,6 +276,7 @@ function drawDoor(b, dr, theme, bones) {
     part.build(b, ctx);
   }
   b.bone_(0);
+  b.alpha_(1);
   b.pop();
   return { x, z, bone, extra };
 }
@@ -302,7 +304,7 @@ function drawDecor(b, d, theme, emitters) {
   };
 
   const themed = THEME_DECOR[d.kind];
-  if (themed) themed(b, d, { st, P, rng, top: WALL_H / sc, candle });
+  if (themed) { themed(b, d, { st, P, rng, top: WALL_H / sc, candle }); b.alpha_(1); }   // (a see-through recipe never leaks into the next piece)
   else switch (d.kind) {
     case 'bed':
       b.box(2.0, 0.35, 1.1, st.plank, P.wood, 0, 0.18, 0);

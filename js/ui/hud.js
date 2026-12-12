@@ -22,8 +22,12 @@ const HUD = (() => {
     logLines.push({ text, kind, t: performance.now() });
     while (logLines.length > LOG_MAX) logLines.shift();
     const box = el('log');
-    box.innerHTML = logLines.map((l, i, a) =>
-      `<div style="color:${COLORS[l.kind] || COLORS.info};opacity:${(0.35 + 0.65 * (i + 1) / a.length).toFixed(2)}">${l.text}</div>`).join('');
+    // textContent, never innerHTML: a line can carry text a co-op partner or a data file supplied, and it must not be read as markup
+    box.replaceChildren(...logLines.map((l, i, a) => {
+      const d = document.createElement('div');
+      d.style.color = COLORS[l.kind] || COLORS.info; d.style.opacity = (0.35 + 0.65 * (i + 1) / a.length).toFixed(2); d.textContent = l.text;
+      return d;
+    }));
   }
 
   // The centre banner is for things you must react to. Lore and long lines go
@@ -102,7 +106,7 @@ const HUD = (() => {
       if (!explored[y * floor.w + x]) continue;
       const t = floor.tiles[y * floor.w + x];
       if (t === T_WALL) continue;
-      mctx.fillStyle = t === T_STAIRS ? '#f0c64a' : t === T_DOOR ? '#c2762c' : '#39414f';
+      mctx.fillStyle = t === T_STAIRS ? '#f0c64a' : t === T_START && floor.up ? '#5aa0ff' : t === T_DOOR ? '#c2762c' : '#39414f';   // gold: the way down, blue: the way back up
       mctx.fillRect(x * S, y * S, S + 0.6, S + 0.6);
     }
     // wall outline, drawn only beside explored floor, so the map reads as rooms
@@ -126,7 +130,7 @@ const HUD = (() => {
 
     // guards: shown only when they can see you, or always in dev
     for (const e of enemies) {
-      if (e.dead) continue;
+      if (e.dead || e.inBrush) continue;                          // an enemy in Jungle brush is hidden on the map
       const known = dev || e.state === 'alert' || (e.aware > 0.25 && e.seen);
       if (!known) continue;
       mctx.fillStyle = e.state === 'alert' ? '#ff4136' : e.state === 'search' ? '#ff9a30' : '#ffd23a';
@@ -138,6 +142,7 @@ const HUD = (() => {
         mctx.stroke();
       }
     }
+    if (typeof coop !== 'undefined' && coop.on) coopDot(mctx, S);   // co-op: the partner's dot (js/net/coop.js)
     // the squad's shared belief: where they think you are
     if (squad && squad.lastKnown) {
       const k = squad.lastKnown;
@@ -173,6 +178,15 @@ const HUD = (() => {
     }
   }
 
+  // The boss bar's name and one notch per phase (upgrades' bossHud), rebuilt only when the boss's def changes.
+  let bossDef = null;
+  function bossHud(def) {
+    bossDef = def; const bar = el('bossBar');
+    el('bossName').textContent = def.name;
+    while (bar.children.length > 1) bar.lastElementChild.remove();
+    for (const p of def.phases) { const n = document.createElement('div'); n.className = 'bnotch'; n.style.left = p.at * 100 + '%'; bar.appendChild(n); }
+  }
+
   // ---- the bottom strip --------------------------------------------------
   function vitals(inv, stamina, canSprint, boss, squad) {
     el('hpFill').style.width = (inv.hp / inv.maxHp * 100) + '%';
@@ -182,7 +196,9 @@ const HUD = (() => {
     el('foodFill').style.width = hunger.v + '%';
     el('foodFill').style.background = hunger.stage === 'fed' ? '#d9a441' : hunger.stage === 'hungry' ? '#d9762f' : '#c8402e';
 
+    if (boss && boss.def && boss.def !== bossDef) bossHud(boss.def);
     el('boss').style.display = boss && !boss.dormant && !boss.dead ? 'block' : 'none';
+    el('xpFill').style.width = (prog.need ? prog.xp / prog.need * 100 : 100) + '%';
     if (boss) el('bossFill').style.width = Math.max(0, boss.hp / boss.maxHp * 100) + '%';
     el('alarm').style.opacity = squad ? Math.min(1, squad.alarm * 1.4) : 0;
 

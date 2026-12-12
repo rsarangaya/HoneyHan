@@ -11,6 +11,23 @@ const Net = (() => {
   const BOSS_ST = ['idle', 'chase', 'telegraph', 'attack', 'recover', 'phase', 'chain', 'spin', 'sweep', 'special', 'stagger'], BOSS_LEN = 33, T_BOSS = 3;
   const SNAP_MAX = 60, T_PLAYER = 1, T_SNAP = 2, HB_TIMEOUT = 12000;   // ms of silence before the partner counts as gone
   const TAU = Math.PI * 2;
+  // The wire protocol version (PORT-PLAN section 5 item 4). hello and ready carry it, cleanMsg keeps it, both sides compare it and refuse on a mismatch.
+  // Bump it whenever a packet layout or a message's meaning changes. 1 was upgrades' unchecked `v: 1`; 2 = C4 (ally seq, grant tokens, go/ga/rs/rj, fingerprints).
+  const PROTO = 2;
+  // An unreliable packet's sequence number is older than the last one taken (u16 wrap): drop it. last < 0 = nothing taken yet.
+  const stale = (seq, last) => last >= 0 && ((seq - last) & 65535) > 32768;
+  // A token bucket: `rate` per second up to `burst`. take(nowMs, cost) is true and spends the cost, or false and spends nothing.
+  // The host spends a guest's claimed damage and its hit count from these (PORT-PLAN section 5 item 1).
+  class Bucket {
+    constructor(rate, burst) { this.rate = rate; this.burst = burst; this.fill(); }
+    fill() { this.v = this.burst; this.t = -1; }
+    take(now, cost) {
+      if (this.t >= 0 && now > this.t) this.v = Math.min(this.burst, this.v + (now - this.t) * this.rate / 1000);
+      if (this.t < 0 || now > this.t) this.t = now;                                            // (a clock that goes backwards neither refills nor rewinds)
+      if (cost > this.v) return false;
+      this.v -= cost; return true;
+    }
+  }
 
   // ---- invite / answer codes: a compact JSON of the few SDP fields that matter, deflated when the browser can, base64url ----
   const b64 = bytes => { let s = ''; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
@@ -133,10 +150,10 @@ const Net = (() => {
     o.dx = d.getInt8(22) / 127; o.dz = d.getInt8(23) / 127; o.dl = d.getUint16(24) / 100; o.exp = d.getUint16(26) / 1000; o.expMul = d.getUint8(28) / 50; o.lowT = d.getUint8(29) / 50; o.phase = d.getUint8(30); o.stun = d.getUint8(31) / 50;
     return o;
   }
-  // The partner's recruited ally (9 bytes): type, floor, x u16 (cm), z u16 (cm), yaw u8, flags (1 dead, 2 winding), pad
-  const T_ALLY = 4;
-  function packAlly(floorKey, x, z, yaw, flags) { dv.setUint8(0, T_ALLY); dv.setUint8(1, floorKey); dv.setUint16(2, q16(x, 100)); dv.setUint16(4, q16(z, 100)); dv.setUint8(6, Math.round(wrapYaw(yaw) / TAU * 255) & 255); dv.setUint8(7, flags); dv.setUint8(8, 0); return 9; }
-  function unpackAlly(d, o) { o.floor = d.getUint8(1); o.x = d.getUint16(2) / 100; o.z = d.getUint16(4) / 100; o.yaw = d.getUint8(6) / 255 * TAU; o.flags = d.getUint8(7); return o; }
+  // The partner's recruited ally (11 bytes): type, floor, x u16 (cm), z u16 (cm), yaw u8, flags (1 dead, 2 winding), pad, seq u16 (C4: the staleness guard, item 5)
+  const T_ALLY = 4, ALLY_LEN = 11;
+  function packAlly(floorKey, x, z, yaw, flags, seq = 0) { dv.setUint8(0, T_ALLY); dv.setUint8(1, floorKey); dv.setUint16(2, q16(x, 100)); dv.setUint16(4, q16(z, 100)); dv.setUint8(6, Math.round(wrapYaw(yaw) / TAU * 255) & 255); dv.setUint8(7, flags); dv.setUint8(8, 0); dv.setUint16(9, seq & 65535); return ALLY_LEN; }
+  function unpackAlly(d, o) { o.floor = d.getUint8(1); o.x = d.getUint16(2) / 100; o.z = d.getUint16(4) / 100; o.yaw = d.getUint8(6) / 255 * TAU; o.flags = d.getUint8(7); o.seq = d.getUint16(9); return o; }
   const kindOf = d => d.byteLength ? d.getUint8(0) : 0;
 
   // ---- interpolation: two samples per thing, drawn 100 ms in the past. No arrays, no allocation per snapshot. ----
@@ -231,17 +248,24 @@ const Net = (() => {
   // A reliable message -> a fresh object holding only checked fields, or null. role: who SENT it. A message the sender's role may not send is dropped.
   const FROM = {
     host: ['hello', 'start', 'eh', 'sp', 'ln', 'fl', 'cl', 'sm', 'ff', 'ed', 'es', 'xp', 'bd', 'dr', 'dy', 'dg', 'op', 'ps', 'mv', 'gt', 'sg', 'bl', 'go', 'sa', 'dn', 'rv', 'end'],
-    guest: ['ready', 'hit', 'pa', 'wz', 'rg', 'ff', 'dc', 'du', 'pd', 'op', 'se', 'sr', 'mw', 'sa', 'dn', 'rv', 'end'],
+    guest: ['ready', 'hit', 'pa', 'wz', 'rg', 'ff', 'dc', 'du', 'pd', 'op', 'se', 'sr', 'mw', 'sa', 'dn', 'rv', 'end', 'ga', 'rs'],   // ga: go acknowledged, rs: resync (item 6)
   };
-  for (const r in FROM) FROM[r].push('pr', 'as', 'ag', 'fx', 'bt', 'lk', 'al', 'rp');        // what each player does that the other only has to see
+  for (const r in FROM) FROM[r].push('pr', 'as', 'ag', 'fx', 'bt', 'lk', 'al', 'rp', 'rj');   // what each player does that the other only has to see; rj: "I refuse to play with you" (item 4)
+  const REFUSE = ['ver', 'fp', 'go', 'sync'];                                                // why a co-op game was stopped: version, floor fingerprint, go not confirmed, floors out of step
   function cleanMsg(m, role, T) {
     if (!m || typeof m !== 'object' || !FROM[role].includes(m.k)) return null;
     const o = { k: m.k };
     const put = (key, v) => { if (v === null) return false; o[key] = v; return true; };
     const nid = () => put('n', int(m.n, 0, 65535)), id = () => put('id', int(m.id, 1, 1e9)), fk = () => put('fk', int(m.fk, 0, 255)), idx = () => put('i', int(m.i, 0, 100000)), zone = () => put('z', ZONES.includes(m.z) ? m.z : null);
     const pos = () => put('x', num(m.x, 0, 655)) && put('z', num(m.z, 0, 655));
+    const fpOk = v => typeof v === 'string' && /^[0-9a-f]{16}$/.test(v) ? v : null;         // a floorFingerprint (js/core/gen.js): 16 hex digits
+    const ver = () => { o.v = int(m.v, 0, 65535) || 0; const f = fpOk(m.fp); if (f) o.fp = f; };   // version (0 = unknown or junk: the checker refuses it) and optional fingerprint
     switch (m.k) {
-      case 'hello': return put('seed', int(m.seed, 0, 4294967295)) && put('stage', int(m.stage, 1, 5)) && put('floor', int(m.floor, 1, 5)) ? o : null;
+      case 'hello': if (!(put('seed', int(m.seed, 0, 4294967295)) && put('stage', int(m.stage, 1, 5)) && put('floor', int(m.floor, 1, 5)))) return null; ver(); return o;
+      case 'ready': ver(); return o;
+      case 'rj': return put('r', REFUSE.includes(m.r) ? m.r : null) ? o : null;
+      case 'ga': return fk() && put('fp', fpOk(m.fp)) ? o : null;
+      case 'rs': return fk() ? o : null;
       case 'hit': {
         if (!(nid() && put('z', ZONES.includes(m.z) ? m.z : null) && put('d', num(m.d, 0, 5000)))) return null;
         o.sn = m.sn ? 1 : 0; o.m = m.m ? 1 : 0;
@@ -298,21 +322,22 @@ const Net = (() => {
       case 'sg': {
         if (!(fk() && idx())) return null;
         if (m.no) { o.no = 1; return o; }
-        if (!Array.isArray(m.d) || m.d.length > 40) return null;
+        if (!Array.isArray(m.d) || m.d.length > 40 || !put('q', int(m.q, 0, 1e9))) return null;   // q: the grant's token, which the reply must echo (item 2)
         o.d = m.d.map(d => cleanDrop(d, T));                                              // an item that fails stays in place as null (the reply lists indices)
         return o;
       }
-      case 'sr': if (!(fk() && idx() && Array.isArray(m.left) && m.left.length <= 40)) return null; o.left = m.left.filter((v, i, a) => int(v, 0, 39) !== null && a.indexOf(v) === i); return o;
+      // left: indices into what the host handed out. NOT de-duplicated here: the host rejects a reply that repeats or invents an index (item 2).
+      case 'sr': if (!(fk() && idx() && put('q', int(m.q, 0, 1e9)) && Array.isArray(m.left) && m.left.length <= 40)) return null; o.left = m.left.map(v => int(v, 0, 39)); return o.left.includes(null) ? null : o;
       case 'mw': return fk() && idx() ? o : null;
-      case 'go': return fk() ? o : null;
+      case 'go': return fk() && put('nk', int(m.nk, 0, 255)) && put('fp', fpOk(m.fp)) ? o : null;   // from floor key, to floor key, the new floor's fingerprint (item 6)
       case 'sa': o.v = m.v ? 1 : 0; return o;
-      default: return o;                                                                   // ready, start, rg, dn, rv, end: no fields
+      default: return o;                                                                   // start, rg, dn, rv, end: no fields
     }
   }
   // An unreliable packet: long enough for what it claims, and (player) finite, on-the-map coordinates.
   function packetOk(d) {
     if (d.byteLength >= 19 && d.getUint8(0) === T_PLAYER) { const x = d.getFloat32(1), z = d.getFloat32(5); return x >= 0 && x <= 655 && z >= 0 && z <= 655; }   // (NaN fails every comparison)
-    if (d.byteLength === 9 && d.getUint8(0) === T_ALLY) return true;                      // (u16 coordinates: always finite and on the map)
+    if (d.byteLength === ALLY_LEN && d.getUint8(0) === T_ALLY) return true;                     // (u16 coordinates: always finite and on the map)
     if (d.byteLength >= BOSS_LEN && d.getUint8(0) === T_BOSS) return d.getUint8(8) < BOSS_ST.length && d.getUint8(10) < 3;
     if (d.byteLength >= 5 && d.getUint8(0) === T_SNAP) { const n = d.getUint8(4); return n <= SNAP_MAX && d.byteLength >= 5 + n * 9; }
     return false;
@@ -542,6 +567,6 @@ const Net = (() => {
     }
   }
 
-  return { Link, Signal, signal, signalMsg, signalPayload, cleanSdp, cleanRoom, randomCode, ROOM_ABC, ROOM_LEN, PEER_PREFIX, STUN, STATES, F, E, SNAP_MAX, T_PLAYER, T_SNAP, compactSdp, expandSdp, encodeCode, decodeCode, packPlayer, unpackPlayer, snapBegin, snapAdd, snapEnd, snapHead, snapAt, sendView, kindOf, Track, angDiff, ffDamage, xpInRange, meleeOk, ClaimBook, Revive, StairGate, cleanDrop, cleanMsg, packetOk, sdpOk, BOSS_ST, BOSS_LEN, T_BOSS, ZONES, packBoss, unpackBoss, T_ALLY, packAlly, unpackAlly };
+  return { Link, Signal, signal, signalMsg, signalPayload, cleanSdp, cleanRoom, randomCode, ROOM_ABC, ROOM_LEN, PEER_PREFIX, STUN, STATES, F, E, SNAP_MAX, T_PLAYER, T_SNAP, compactSdp, expandSdp, encodeCode, decodeCode, packPlayer, unpackPlayer, snapBegin, snapAdd, snapEnd, snapHead, snapAt, sendView, kindOf, Track, angDiff, ffDamage, xpInRange, meleeOk, ClaimBook, Revive, StairGate, cleanDrop, cleanMsg, packetOk, sdpOk, BOSS_ST, BOSS_LEN, T_BOSS, ZONES, packBoss, unpackBoss, T_ALLY, ALLY_LEN, packAlly, unpackAlly, PROTO, REFUSE, stale, Bucket };
 })();
 if (typeof module !== 'undefined') module.exports = { Net, coop };

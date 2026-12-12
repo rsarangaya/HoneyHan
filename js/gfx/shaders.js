@@ -34,13 +34,13 @@ const SURFACE_VERT = `
 precision highp float;
 
 attribute vec4 aCol;    // rgb albedo, a = baked vertex ambient occlusion
-attribute vec4 aMat;    // r = roughness, g = emission, b = base detail level, a = spare
+attribute vec4 aMat;    // r = roughness, g = emission, b = base detail level, a = see-through share (0 solid, 1 clear)
 attribute vec4 aDetA;   // weights over the atlas RGBA channels, coarse scale
 attribute vec4 aDetB;   // weights over the atlas RGBA channels, fine scale
 attribute float aBone;  // 0 = static, 1..47 = index into uBones / uBoneTint
 
 uniform mat4 uBones[${MAX_BONES}];
-uniform vec4 uBoneTint[${MAX_BONES}];   // rgb multiply, a = extra emission
+uniform vec4 uBoneTint[${MAX_BONES}];   // rgb multiply, a = extra emission (-1 marks the sky: unlit, unfogged)
 
 varying vec3 vWorld;
 varying vec3 vNrm;
@@ -88,6 +88,7 @@ uniform vec3  uCamPos;
 uniform vec3  uShadowTint;     // the colour the dark goes: cool fill against warm fire
 uniform float uScatter;        // how dusty the air is around a light
 uniform float uRim;            // silhouette separation strength
+uniform float uOpacity;        // whole-mesh opacity (a creature fading or standing in brush); 1 = solid
 
 varying vec3 vWorld;
 varying vec3 vNrm;
@@ -98,6 +99,10 @@ varying vec4 vDetB;
 varying vec4 vTint;
 
 void main() {
+  // The sky (open-air floors): its bone's tint alpha is -1, a marker nothing else uses (emission is never negative). Drawn as its own vertex colour, unlit and
+  // unfogged (a dome 60 m out would be pure fog otherwise). Still this one program: the marker is per bone, not a new material.
+  if (vTint.a < -0.5) { gl_FragColor = vec4(vCol.rgb * vTint.rgb, 1.0); return; }
+
   vec3 N = normalize(vNrm);
 
   // ---- ONE texture, read twice, projected on the dominant axis ------------
@@ -220,6 +225,16 @@ void main() {
 
   // Haze goes on last: it is in front of the fog, not behind it.
   col += haze * uScatter;
+
+  // ---- see-through by screen-door: keep a fraction of pixels, drop the rest ----
+  // No blending, no sorting, no second program. Interleaved gradient noise on the
+  // render-target pixel is fixed to the screen, so the pattern never shimmers with
+  // the camera, and the post pass's filtering softens it. Solid surfaces skip it.
+  float opq = (1.0 - vMat.a) * uOpacity;
+  if (opq < 0.995) {
+    float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    if (ign >= opq) discard;
+  }
 
   gl_FragColor = vec4(col, 1.0);
 }

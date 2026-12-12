@@ -22,6 +22,7 @@ function awardKill(e, sneak) {
   let base = e.boss ? (e.final ? PROG.xpFinalBoss : PROG.xpStageBoss * stageFactor(stageNum, TUNE))
                     : killXp(e.T, stageNum, floorNum, TUNE);
   if (!e.boss) { if (e.resp) base *= TUNE.xpRespawn; if (sneak) base *= 1 + TUNE.xpSneak; }
+  if (coop.on && !coop.share(e, base, exempt)) return;     // co-op: each player within range of the kill gets the XP (the host pays itself, the guest by 'xp')
   gainXp(base, exempt);
 }
 function gainXp(base, exempt) {

@@ -185,11 +185,63 @@ js/main.js              the frame loop and everything wired together
 Any static server from the project's parent folder:
 
 ```powershell
-python -m http.server 8777 --directory HoneyHan-Reforged
+python -m http.server 8777 --bind 127.0.0.1 --directory HoneyHan-Reforged
 ```
 
-Then open <http://localhost:8777/>. `?seed=<n>` reproduces a run; `?dev` turns
+Then open <http://127.0.0.1:8777/>. (`--bind 127.0.0.1` keeps the server to this machine; without it Python listens on every network address.) `?seed=<n>` reproduces a run; `?dev` turns
 on the debug overlay.
+
+## Co-op and the network
+
+Co-op (two players, one hosts) is the only part of the game that uses the
+network. Solo play never does. The **Co-op** button on the start screen opens the
+lobby; nothing is contacted until you tick "I understand" in it and press a
+connect button. What it contacts, and why:
+
+| What | Where | Why | Sent |
+|---|---|---|---|
+| PeerJS signalling server | `wss://0.peerjs.com` | Turns a 6-character room code into a connection between two browsers. Room codes only. | The room code and the connection details (the WebRTC offer or answer, which include your network addresses). |
+| STUN server | `stun.l.google.com` (UDP 19302) | Lets each browser learn its public address so the two can connect through a router. Used by room codes **and** manual codes. | A standard STUN request. |
+
+- Once the two browsers are connected, **gameplay data goes directly between
+  them, peer to peer**, not through either server.
+- **Manual codes** (copy and paste an invite and an answer) skip the PeerJS
+  server and need no room code, but still use the STUN server. Only share codes
+  with people you trust: a code contains your network address.
+- Both servers are third-party services this game does not run. If the signalling
+  server is down, use manual codes.
+- The tests never touch the real network: they use a fake peer link
+  (`tools/tests/browser/coopfix.js`) or a fake WebSocket and RTCPeerConnection
+  (`tools/tests/browser/fakenet.js`, with `tools/tests/fakepeer.js` standing in
+  for the signalling server) that only record which URLs and STUN servers the
+  game asked for.
+- **Both players need the same version of the game.** The two sides compare a
+  protocol version and a fingerprint of the first floor when they connect (and a
+  fingerprint of each new floor). If they differ, co-op stops straight away with
+  a message in the lobby ("different version", "different floors") instead of
+  letting the two games drift apart.
+- The host checks what a guest reports. Range and line-of-sight checks use the
+  position the guest reports about itself (the host cannot see the guest's
+  screen), but how far that position may move per packet is clamped (a walking
+  or sprinting speed plus a burst for a dash or a shove), so it cannot be
+  teleported next to a target. A guest's hit reports are limited to
+  what the game itself allows the strongest possible build (a per-second damage
+  budget and hit rate), must come from within reach and line of sight of the
+  enemy, and are otherwise dropped. Wand effects, parries, drops, friendly fire
+  and a status riding on a hit are rate-limited and checked the same way: a
+  status must be a real weapon proc and no longer than it, a parry never stuns
+  a boss, and a dropped item is limited by rate, tier and one-of-a-kind rules. What a guest says it could not carry from a
+  container is checked against what the host actually handed out. A container
+  does not stay locked if a reply is lost, and a floor change that goes
+  missing is resent until the guest confirms it (or co-op stops with a message).
+- Still true: a partner is only checked for what the host can see. The host
+  cannot see the guest's inventory, so a guest that lies about "my pack is full"
+  can still re-loot a container a few times. Also still open: the first
+  position a guest reports on a floor is taken as sent; the host cannot see which
+  items or wand charges a guest owns, so a dropped item or a wand claim is only
+  bounded by rate; and Rage is limited by its cooldown alone (see the "Co-op
+  security defects" row in `tools/tests/KNOWN-GAPS.md`).
+  Only play with someone you would trust with the game window.
 
 ## Verified / not verified
 

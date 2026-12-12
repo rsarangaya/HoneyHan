@@ -124,6 +124,19 @@ function discover(key, name) {
 
 const session = { started: false };
 
+// Assist settings (W11, ported from upgrades' js/controls.js): Easy only unlocks two see-through aids (enemy vision fans, the hearing ring), it changes
+// nothing else. Saved in localStorage; ?easy=1 / ?easy=0 overrides Easy for tests. The noise symbol on the HUD is always on, in every mode.
+const ASSIST_STORE = 'honeyhan-reforged-assist-1';
+const assist = (() => {
+  const q = typeof location !== 'undefined' ? new URLSearchParams(location.search) : new Map();   // (Node tests load this file with no page)
+  const a = { easy: false, vision: true, hearing: true };   // easy: the difficulty; vision / hearing: the two toggles (default on)
+  try { const o = JSON.parse(localStorage.getItem(ASSIST_STORE) || '{}'); a.easy = !!o.easy; if (o.vision === false) a.vision = false; if (o.hearing === false) a.hearing = false; } catch (e) {}
+  if (q.has('easy')) a.easy = q.get('easy') === '1';
+  a.save = () => { try { localStorage.setItem(ASSIST_STORE, JSON.stringify({ easy: a.easy, vision: a.vision, hearing: a.hearing })); } catch (e) {} };
+  Object.defineProperties(a, { showVision: { get() { return a.easy && a.vision; } }, showHearing: { get() { return a.easy && a.hearing; } } });
+  return a;
+})();
+
 // ---- tiny shared helpers --------------------------------------------------
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const lerp = (a, b, t) => a + (b - a) * t;

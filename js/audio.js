@@ -150,6 +150,8 @@ function makeAudio(Ctor, opts) {
     stairs: v => { noise(0.18, 0.28 * v, 'lowpass', 260, 130, 0.8); noise(0.18, 0.25 * v, 'lowpass', 260, 130, 0.8, 0.2); noise(0.18, 0.22 * v, 'lowpass', 260, 130, 0.8, 0.4); },
     levelup: v => { tone('sine', 523, 523, 0.5, 0.2 * v); tone('sine', 659, 659, 0.5, 0.2 * v, 0.12); tone('sine', 784, 784, 0.5, 0.2 * v, 0.24); tone('sine', 1047, 1047, 0.7, 0.22 * v, 0.36); },
     alert:  v => { tone('sawtooth', 440, 466, 0.5, 0.12 * v); tone('sawtooth', 311, 330, 0.5, 0.12 * v); tone('sine', 1250, 900, 0.3, 0.12 * v); },
+    bell:   v => { tone('sine', 988, 988, 1.4, 0.22 * v); tone('sine', 988 * 2.76, 988 * 2.76, 0.7, 0.08 * v); tone('sine', 1480, 1480, 0.9, 0.1 * v, 0.03); },   // a tripwire bell (Goblin Market): not in upgrades, which rings it silently
+    grind:  v => { noise(0.9, 0.3 * v, 'lowpass', 420, 140, 0.8, 0, 0.25); tone('sawtooth', 64, 46, 0.8, 0.08 * v); },                                         // a Library shelf starting to slide (not in upgrades either)
     boom:   v => { noise(0.9, 0.7 * v, 'lowpass', 900, 60, 0.9); tone('sine', 70, 28, 0.7, 0.6 * v); },
   };
   const GAP = { step: 0.12, hit: 0.05, swing: 0.1, ehurt: 0.08, block: 0.1, parry: 0.1 };   // per-sound minimum seconds between plays

@@ -1,4 +1,4 @@
-﻿// ============================================================================
+// ============================================================================
 //  BOSS MODELS: the scarecrow, mushroom, lich, giant, werewolf and dragon
 // ----------------------------------------------------------------------------
 //  Ported from HoneyHan-upgrades/js/bossmodels.js. There each part was a THREE.Mesh in a
@@ -29,7 +29,8 @@ function bmG(par, n, x, y, z, k = 1) {
   return { par, s, x: p.x + p.k * x, y: p.y + p.k * y, z: p.z + p.k * z, k: p.k * k };
 }
 const bmEnter = g => { BMB.bone_(g.s); BMB.push(g.x, g.y, g.z, 0, 0, 0, g.k); };
-const bmEnd = (o, tagY) => { BMB.bone_(0); o.nb = bmNB; o.markerY = tagY; o.height = tagY; return o; };
+// tagY: where the floating name sits, iconY: the awareness marker, shadow: the floor disc's radius (flyShadow: it fades with height). Upgrades' numbers per model.
+const bmEnd = (o, tagY, iconY, shadow, flyShadow) => { BMB.bone_(0); o.nb = bmNB; o.markerY = iconY; o.tagY = tagY; o.height = tagY; o.shadow = shadow; o.flyShadow = !!flyShadow; return o; };
 
 const bmBox = (g, w, h, d, m, x, y, z, rx = 0, ry = 0, rz = 0) => { bmEnter(g); BMB.box(w, h, d, m.st, m.c, x, y, z, ry, rz, rx); BMB.pop(); };
 const bmWedge = (g, w, h, d, t, m, x, y, z) => { bmEnter(g); BMB.wedge(w, h, d, t, m.st, m.c, x, y, z); BMB.pop(); };
@@ -157,7 +158,7 @@ BOSS_MODELS.scarecrow = {
     bmCyl(fork, 0.022, 0.022, 2.0, wood, 0, 0.5, 0);                                             // the pitchfork: a long haft, a crossbar and three tines
     bmBox(fork, 0.34, 0.045, 0.045, iron, 0, 1.45, 0);
     for (const x of [-0.15, 0, 0.15]) bmBox(fork, 0.035, x ? 0.34 : 0.42, 0.035, iron, x, 1.65, 0);
-    return bmEnd({ g: { up, head, aL, aR, fork }, p: [0.05, 0, 0.5, 0.18, 0, -0.18, -0.5, 0, 0] }, 2.45);
+    return bmEnd({ g: { up, head, aL, aR, fork }, p: [0.05, 0, 0.5, 0.18, 0, -0.18, -0.5, 0, 0] }, 2.45, 2.15, 0.625);
   },
   pose(e, dt, B) {
     const o = e.body, g = o.g, p = o.p, t = e.bt + e.seed % 7, sw = Math.sin(e.walkT), id = e.mv ? e.mv.id : '';
@@ -214,7 +215,7 @@ BOSS_MODELS.mushroom = {
     for (let i = 0; i < 6; i++) bmBox(capG, 0.035, 0.03, 1.5, gillD, 0, -0.14, 0, 0, i / 6 * Math.PI, 0);
     bmCyl(capG, 0.76, 0.82, 0.12, capD, 0, -0.02, 0);                                            // a darker rim
     for (const [x, z, r] of [[0.0, 0.0, 0.34], [0.42, -0.2, 0.2], [-0.4, -0.25, 0.22], [-0.15, 0.45, 0.18], [0.3, 0.38, 0.16]]) { const h = 0.2 + 0.35 * Math.sqrt(Math.max(0, 1 - (x * x + z * z) / (0.82 * 0.82))); bmEll(capG, r, 0.06, r, spot, x, h + 0.01, z); }   // pale spots
-    return bmEnd({ g: { body, cap: capG, aL, aR }, p: [0, 0, 0, 0, 1, 1, 0, 1] }, 2.3);
+    return bmEnd({ g: { body, cap: capG, aL, aR }, p: [0, 0, 0, 0, 1, 1, 0, 1] }, 2.3, 2.0, 1.1);
   },
   pose(e, dt, B) {
     const o = e.body, g = o.g, p = o.p, t = e.bt + e.seed % 7, sw = Math.sin(e.walkT * 0.6), id = e.mv ? e.mv.id : '', bs = e.bs;
@@ -290,7 +291,7 @@ BOSS_MODELS.lich = {
       for (let i = 0; i < 3; i++) bmBox(tome, 0.15, 0.018, 0.01, rune, s * 0.16, 0.12 - i * 0.07, -0.03, 0, s * 0.35, 0);
     }
     bmBox(tome, 0.035, 0.42, 0.035, cover, 0, 0.04, 0.03);
-    return bmEnd({ g: { low, up, head, aL, aR, tome }, p: [0.04, 0, 1.0, -0.15, 0.5, 0.25, 0, 0.08, 0] }, 2.5);
+    return bmEnd({ g: { low, up, head, aL, aR, tome }, p: [0.04, 0, 1.0, -0.15, 0.5, 0.25, 0, 0.08, 0] }, 2.5, 2.2, 0.9);
   },
   pose(e, dt, B) {
     const o = e.body, g = o.g, p = o.p, t = e.bt + e.seed % 7, sw = Math.sin(e.walkT * 0.7), id = e.mv ? e.mv.id : '';
@@ -315,6 +316,7 @@ BOSS_MODELS.lich = {
         else { liPut(0.15, 0, 1.0, -0.8, 1.0, 0.8, 0.1, 0.2, 0); snap = true; }
       }
     }
+    e.fade = id === 'bookmark' && BM_PH === 1 ? 1 - 0.8 * BM_K : 1;                                   // the Bookmark's tell: the body fades out before it blinks (upgrades: 1 - 0.8k; Enemy.sync dithers it)
     bmEase(p, LI_T, 9, dt, snap);
     bmPose(B, g.low, 0, 0, 0, 0, p[7], 0);
     bmPose(B, g.up, p[0], p[1], 0, 0, p[7], 0);
@@ -354,7 +356,7 @@ BOSS_MODELS.giant = {
       bmSpike(g, iceDD, 0.1, 0.5, s * 0.25, -0.65, 0.1, s * 0.8, -0.6, 0.2);                      // an elbow shard
     }
     for (let i = 0; i < 4; i++) { const a = i / 4 * Math.PI * 2, s = Math.sin(a), c = Math.cos(a); bmSpike(orbit, cols[i % 3], 0.12, 0.6, s * 1.3, 0.3 * (i % 2 ? 1 : -1), c * 1.3, c, 0.2, -s); }   // the four shards that break off and orbit it
-    return bmEnd({ g: { body, head, aL, aR, orbit }, p: [0.04, 0, 0.25, 0.25, 0.3, -0.3, 0, 0.1, 1] }, 2.7);
+    return bmEnd({ g: { body, head, aL, aR, orbit }, p: [0.04, 0, 0.25, 0.25, 0.3, -0.3, 0, 0.1, 1] }, 2.7, 2.4, 1.5);
   },
   pose(e, dt, B) {
     const o = e.body, g = o.g, p = o.p, t = e.bt + e.seed % 7, sw = Math.sin(e.walkT * 0.6), id = e.mv ? e.mv.id : '', bs = e.bs;
@@ -444,7 +446,7 @@ BOSS_MODELS.werewolf = {
     }
     bmEll(tail, 0.24, 0.24, 0.55, fur, 0, 0, 0.22); bmEll(tail, 0.3, 0.3, 0.5, furG, 0, -0.08, 0.62); bmEll(tail, 0.22, 0.22, 0.42, furL, 0, -0.2, 0.98);   // a bushy tail
     for (const [y, z] of [[0.12, 0.35], [0.1, 0.7], [-0.05, 1.05]]) bmSpike(tail, furL, 0.07, 0.3, 0, y, z, 0, 1, 0.6);
-    return bmEnd({ g: { body, head, jaw, aL, aR, lL, lR, tail }, p: [-0.55, 0, 0.5, 0.5, 0.05, 0, 0, 0, 0.15] }, 2.05);
+    return bmEnd({ g: { body, head, jaw, aL, aR, lL, lR, tail }, p: [-0.55, 0, 0.5, 0.5, 0.05, 0, 0, 0, 0.15] }, 2.05, 1.85, 1.05);
   },
   pose(e, dt, B) {
     const o = e.body, g = o.g, p = o.p, t = e.bt + e.seed % 7, sw = Math.sin(e.walkT), id = e.mv ? e.mv.id : '', bs = e.bs;
@@ -554,7 +556,7 @@ BOSS_MODELS.dragon = {
     const TL = [[0, 0.15, 0.36], [-0.03, 0.75, 0.29], [-0.1, 1.35, 0.23], [-0.14, 1.95, 0.18], [-0.1, 2.5, 0.13], [-0.02, 3.0, 0.09]];
     TL.forEach(([y, z, r], i) => { bmEll(tail, r * 2, r * 1.9, r * 2.2 + 0.2, ch, 0, y, z); bmSpike(tail, i % 2 ? chL : red, r * 0.5, r * 1.8, 0, y + r * 0.9, z, 0, 1, 0.5); });
     bmSpike(tail, horn, 0.2, 0.7, 0, -0.02, 3.35, 0, 0, 1); for (const s of [-1, 1]) bmSpike(tail, horn, 0.1, 0.5, s * 0.22, -0.02, 3.05, s, 0, 0.5);
-    return bmEnd({ g: { rig, neck, head, jaw, wL, wR, tail, lFL, lFR, lBL, lBR }, p: Array.from(DG_SLEEP).concat([0, 0]) }, 3.5);
+    return bmEnd({ g: { rig, neck, head, jaw, wL, wR, tail, lFL, lFR, lBL, lBR }, p: Array.from(DG_SLEEP).concat([0, 0]) }, 3.5, 3.1, 2.0, true);
   },
   pose(e, dt, B) {
     const o = e.body, g = o.g, p = o.p, T = DG_T, t = e.bt + e.seed % 7, bs = e.bs, id = e.mv ? e.mv.id : '', air = bs.air && !e.dormant, sn = Math.sin(t * 1.2);

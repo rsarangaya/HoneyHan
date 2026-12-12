@@ -1,4 +1,4 @@
-﻿// ============================================================================
+// ============================================================================
 //  WORLD BUILD
 // ----------------------------------------------------------------------------
 //  Turns a generated floor into geometry. The whole level becomes a handful of
@@ -12,6 +12,7 @@
 // ============================================================================
 
 const CHUNK = 12;          // tiles per chunk edge
+const UP_RISE = 1.4;         // the way back up rises 1.4 m (upgrades); the way down sinks STAIR_DEPTH
 
 // ---------------------------------------------------------------------------
 //  Animated parts live in the vertex shader, not the scene graph.
@@ -93,6 +94,9 @@ function buildWorld(stage, floor, theme) {
   const bones = new BoneTable();
   const material = stage.makeMaterial();
   bones.attach(material);
+  // Open air (theme.sky): no ceiling, and a sky dome on a bone of its own that main.js keeps at the camera (reserved first so a crowded floor never runs it out of bones).
+  const skyBone = theme.sky ? bones.alloc(0, 0, 0, 0, {}) : 0;
+  if (skyBone) bones.tint(skyBone, 1, 1, 1, -1);
 
   const cw = Math.ceil(w / CHUNK), ch = Math.ceil(h / CHUNK);
   const batches = [];
@@ -161,7 +165,7 @@ function buildWorld(stage, floor, theme) {
       const v = 0.82 + ((x * 11 + y * 5) % 7) * 0.05;
       b.plate(TILE, TILE, floorSt, rgb(theme.floor, v), cx, 0, cz);
     }
-    b.face(TILE, TILE, ceilSt, rgb(theme.ceil, 0.9 + ((x + y) % 3) * 0.08), cx, WALL_H, cz, 0, -1, 0);
+    if (!theme.sky) b.face(TILE, TILE, ceilSt, rgb(theme.ceil, 0.9 + ((x + y) % 3) * 0.08), cx, WALL_H, cz, 0, -1, 0);
   }
 
   // ---- stairwell --------------------------------------------------------
@@ -187,6 +191,24 @@ function buildWorld(stage, floor, theme) {
     emitters.push({ x: sx, z: sz - 0.6, y: 0.8, color: 0xffe0a0, power: 1.4, range: 9, kind: 'glow', phase: 1.1 });
   }
 
+  // ---- the stairs back up (every floor but floor 1 of stage 1): a flight of steps on the start tile, rising from its open side. Upgrades' numbers. ----
+  floor.up = upStairsOf(floor, floor.floorNum | 0, floor.stageNum | 0);
+  let upBox = null;
+  if (floor.up) {
+    const { dir } = floor.up, b = chunkOf(floor.up.x, floor.up.y);
+    const ux = (floor.up.x + 0.5) * TILE, uz = (floor.up.y + 0.5) * TILE;
+    upBox = { x0: ux - STAIR_HALF_W, x1: ux + STAIR_HALF_W, z0: uz - STAIR_HALF_L, z1: uz + STAIR_HALF_L, dir };
+    const base = dir > 0 ? upBox.z1 : upBox.z0, steps = 6, ulen = STAIR_HALF_L * 2, uw = STAIR_HALF_W * 2;
+    for (let i = 0; i < steps; i++) {
+      const hgt = (i + 1) * UP_RISE / steps, zc = base - dir * ((i + 0.5) * ulen / steps);
+      b.box(uw, hgt, ulen / steps, st.slab, rgb(0x8a8478, 1 - i * 0.04), ux, hgt / 2, zc);
+      b.box(uw + 0.06, 0.05, 0.1, st.slab, rgb(0xa8a294), ux, hgt + 0.01, zc + dir * (ulen / steps / 2 - 0.05));   // a lighter nosing on each step
+    }
+    for (const side of [-1, 1])                                                                        // low stone cheeks on both sides
+      b.box(0.16, UP_RISE + 0.5, ulen, st.stone, rgb(0x8a8478, 0.8), ux + side * (STAIR_HALF_W + 0.08), (UP_RISE + 0.5) / 2, uz);
+    b.box(uw + 0.3, 0.3, 0.3, st.stone, rgb(0x15120e), ux, UP_RISE + 0.6, base - dir * ulen);           // a dark opening at the top
+    emitters.push({ x: ux, z: uz, y: 1.8, color: 0xa8c8ff, power: 1.2, range: 7, kind: 'glow', phase: 0.3 });   // a cool light from above
+  }
   // ---- props, decor, doors, torches -------------------------------------
   const propObjs = [];
   for (const p of floor.props) {
@@ -199,17 +221,42 @@ function buildWorld(stage, floor, theme) {
     const r = drawProp(b, p, theme, bones);
     propObjs.push({ p, x: r.x, z: r.z, r: r.r, bone: r.bone });
   }
+  // The parts the theme mechanics move or pulse are not in the chunk meshes. They live in a few small meshes of their own, drawn by the same program
+  // (stage.makeMaterial: no new material kind): ONE mechanism mesh with a bone each for the Library's sliding shelves and the Market's tripwire bells (a shelf
+  // slides by its bone matrix, a spent bell is scaled to nothing), and one mesh each for the Final Chamber's rune circle and its mist, whose material
+  // opacity (uOpacity, dithered) is pulsed by js/game/mechanics.js. Bones here are this material's own: the world's 48 are not touched.
+  const mechB = new Batch(2048); let mechN = 1, runeB = null, mistB = null;
   const decorObjs = [];
   for (const d of floor.decor) {
-    const b = chunkOf(clamp(d.x, 0, w - 1), clamp(d.y, 0, h - 1));
+    let b = chunkOf(clamp(d.x, 0, w - 1), clamp(d.y, 0, h - 1)), bone = 0;
+    if (d.kind === 'bell' && mechN < MAX_BONES) { b = mechB; mechB.bone_(bone = mechN++); }   // (out of bones: the bell stays in its chunk, drawn for good)
+    else if (d.kind === 'runes') {
+      b = runeB = new Batch(4096);
+      mistB = new Batch(8192); mistB.push((d.x + 0.5) * TILE, 0, (d.y + 0.5) * TILE); drawRuneMist(mistB); mistB.pop();
+    }
     const r = drawDecor(b, d, theme, emitters);
-    decorObjs.push({ kind: d.kind, x: r.x, z: r.z, r: r.r, src: d });
+    if (bone) mechB.bone_(0);
+    decorObjs.push({ kind: d.kind, x: r.x, z: r.z, r: r.r, src: d, bone });
+  }
+  // The Overgrown Ruin's cave mouths: the room behind one is a dark cave, a black film over its floor (upgrades: 0.45, by the dither here).
+  if (theme.doors && theme.doors.style === 'cave') for (const r of floor.rooms || []) if (r.locked) {
+    chunkOf(clamp(r.x + (r.w >> 1), 0, w - 1), clamp(r.y + (r.h >> 1), 0, h - 1)).alpha_(0.45).plate(r.w * TILE, r.h * TILE, st.flat, rgb(0x000000), (r.x + r.w / 2) * TILE, 0.02, (r.y + r.h / 2) * TILE).alpha_(1);
+  }
+  const rune = decorObjs.find(o => o.kind === 'runes');
+  floor.runes = rune ? { x: rune.x, z: rune.z } : null;                      // the Final Chamber's rune circle (its centre): the flare reads it
+  const movers = floor.movers || [], shelfBone = [];
+  for (const m of movers) {                                                   // a 2 tile shelf block drawn on the first half of its 4 tile strip, moved by its bone
+    mechB.bone_(shelfBone[shelfBone.length] = mechN++);
+    const cx = (m.x + 0.5) * TILE + m.dx * TILE / 2, cz = (m.y + 0.5) * TILE + m.dy * TILE / 2, along = 2 * TILE * 0.98, across = TILE * 0.86, H = WALL_H * 0.86;   // (upgrades: a little lower and slimmer than a wall)
+    mechB.box(m.dx ? along : across, H, m.dx ? across : along, wallSt, wallCol, cx, H / 2, cz);
+    mechB.box(m.dx ? along + 0.1 : across + 0.1, 0.16, m.dx ? across + 0.1 : along + 0.1, st.slab, rgb(theme.trim, 0.5), cx, H - 0.08, cz);   // a brass-edged cap
+    mechB.bone_(0);
   }
   const doorObjs = [];
   for (const dr of floor.doors) {
     const b = chunkOf(dr.x, dr.y);
     const r = drawDoor(b, dr, theme, bones);
-    doorObjs.push({ p: { kind: 'door', opened: false, x: dr.x, y: dr.y, lock: dr.lock, room: dr.room, keyLabel: dr.keyLabel },
+    doorObjs.push({ p: { kind: 'door', opened: false, x: dr.x, y: dr.y, lock: dr.lock, room: dr.room, keyLabel: dr.keyLabel, gid: dr.gid },
                     x: r.x, z: r.z, r: 0, bone: r.bone, extra: r.extra });
   }
   // The rock that closes the safe room behind a boss: a slab on its own bone,
@@ -225,6 +272,10 @@ function buildWorld(stage, floor, theme) {
   }
   for (const t of floor.torches) drawTorch(chunkOf(t.x, t.y), t, theme, emitters, !!floor.boss);
 
+  // the sky rides in the start tile's chunk (that mesh is never frustum culled, so the dome is always drawn: no extra draw call)
+  const skyBatch = skyBone ? chunkOf(stx, sty) : null;
+  if (skyBone) { skyBatch.bone_(skyBone); drawSky(skyBatch, theme.sky, theme.ceil); skyBatch.bone_(0); }
+
   // ---- hand it all to the GPU ------------------------------------------
   const group = new THREE.Group();
   let verts = 0, tris = 0;
@@ -233,16 +284,33 @@ function buildWorld(stage, floor, theme) {
     if (!b.n) continue;
     verts += b.n; tris += b.idx.length / 3;
     const mesh = new THREE.Mesh(b.finish(), material);
-    mesh.frustumCulled = true;
+    mesh.frustumCulled = b !== skyBatch;
     group.add(mesh);
   }
+  // the mechanism, rune and mist meshes: own material each (same program), never frustum culled (a bone moves the shelf away from its drawn spot)
+  const extraMesh = (b, onMat) => {
+    const mat = stage.makeMaterial(), mesh = new THREE.Mesh(b.finish(), mat);
+    mesh.frustumCulled = false; mesh.userData.ownMat = true; group.add(mesh); verts += b.n; tris += b.idx.length / 3;
+    if (onMat) onMat(mat);
+    return mat;
+  };
+  const mech = { mat: null, bones: null, shelf: shelfBone, runeMat: null, mistMat: null };
+  if (mechN > 1) { mech.mat = extraMesh(mechB, m => { mech.bones = m.uniforms.uBones.value; }); movers.forEach((m, j) => mech.bones[shelfBone[j]].makeTranslation(m.dx * m.k * 2 * TILE, 0, m.dy * m.k * 2 * TILE)); }
+  if (runeB) { mech.runeMat = extraMesh(runeB); mech.mistMat = extraMesh(mistB); }
 
   // ---- bake the light map ----------------------------------------------
+  // Light is blocked by walls and by a door that is still shut (T_DOOR; the lock's rock in a boss floor too): when the door opens, openDoor re-bakes the region
+  // around it (LightMap.rebake), so a room behind a locked door is dark until it is opened and then lit. A shelf is NOT in the bake (the strip counts as open):
+  // upgrades' shelves do not occlude light either, and a moving block would need a re-bake every few seconds for a faint shadow.
+  const strip = new Set(); for (const m of movers) for (let k = 0; k < 4; k++) strip.add((m.y + m.dy * k) * w + m.x + m.dx * k);
+  const lightSolid = (x, y) => x < 0 || y < 0 || x >= w || y >= h || ((tiles[y * w + x] === T_WALL && !strip.has(y * w + x)) || tiles[y * w + x] === T_DOOR);
   const lm = new LightMap(w * TILE, h * TILE);
-  lm.bake(emitters, solid, TILE);
+  lm.bake(emitters, lightSolid, TILE);
+  for (const m of movers) for (let i = 2 * m.k; i < 2 * m.k + 2; i++) tiles[(m.y + m.dy * i) * w + m.x + m.dx * i] = T_WALL;   // the shelf stands on its half now (after the walls and the light were found with the whole strip open)
 
   // ---- collision for guards --------------------------------------------
   const solids = [{ x: sx, z: sz, r: 1.5 }];
+  if (floor.up) solids.push({ x: (floor.up.x + 0.5) * TILE, z: (floor.up.y + 0.5) * TILE, r: 1.5 });   // guards do not walk over the stairs up either
   for (const o of propObjs) if (o.r > 0) solids.push(o.solid = { x: o.x, z: o.z, r: o.r });   // kept, so a waking mimic can clear it
   for (const o of decorObjs) if (o.r > 0.3) solids.push({ x: o.x, z: o.z, r: o.r });
 
@@ -250,48 +318,176 @@ function buildWorld(stage, floor, theme) {
   const blockers = [...propObjs, ...decorObjs.filter(o => o.r > 0)];
 
   return {
-    group, material, bones, emitters, lightMap: lm,
-    propObjs, decorObjs, doorObjs, blockers, solids, stairBox, safeBone, npcs: [],
+    group, material, bones, sky: skyBone, emitters, lightMap: lm, mech,
+    propObjs, decorObjs, doorObjs, blockers, solids, stairBox, upBox, safeBone, npcs: [],
     stats: { verts, tris, draws: group.children.length },
   };
 }
 
 // ---------------------------------------------------------------------------
-//  First-person weapon. Lives on the camera, drawn by the same shader.
+//  First-person models (W15). Upgrades' detailed weapons, shield and wands, built from the batch emitters into ONE mesh (one draw call) on the one
+//  material: each hand-held thing is a bone, so the pose is a matrix written per frame (main.js updateViewmodel) and nothing is rebuilt to swing, block or zap.
+//    bone 1 weapon (sword, dagger, mace, spear, bow)   bone 2 off-hand shield   bones 3-8 Ian's Hog's limp chain (5 shaft joints + the tip)
+//    bones 10-15 one wand per kind (fire, frost, lightning, force, sleep, bust): only the one being zapped has a matrix, the rest are scaled to nothing
+//  Sizes in metres, the model's +y is the blade, +z toward the player; the numbers are upgrades' (js/combat.js WM_BUILD / buildWeaponModel).
 // ---------------------------------------------------------------------------
-function buildViewModel(stage, id, tier) {
-  const st = styles();
-  const b = new Batch(512);
-  const steel = rgb(TIERS[tier] ? TIERS[tier].hex : 0xb8bcc4, tier >= 2 ? 1 : 1);
-  const bright = tier >= 2 ? surf('gold') : surf('steel');
-  const wood = rgb(0x5a3a20);
-  if (id === 'sword') {
-    b.box(0.075, 0.82, 0.022, bright, steel, 0, 0.5, 0);
-    b.box(0.075, 0.1, 0.03, bright, steel, 0, 0.9, 0);
-    b.box(0.3, 0.045, 0.055, st.gold, rgb(0xc9a23a), 0, 0.1, 0);
-    b.box(0.052, 0.24, 0.052, st.leather, wood, 0, -0.04, 0);
-    b.box(0.08, 0.06, 0.08, st.gold, rgb(0xc9a23a), 0, -0.18, 0);
-  } else if (id === 'dagger') {
-    b.box(0.058, 0.4, 0.02, bright, steel, 0, 0.3, 0);
-    b.box(0.17, 0.035, 0.045, st.iron, rgb(0x6a6a72), 0, 0.08, 0);
-    b.box(0.048, 0.17, 0.048, st.leather, wood, 0, -0.03, 0);
-  } else if (id === 'mace') {
-    b.box(0.062, 0.72, 0.062, st.leather, wood, 0, 0.3, 0);
-    b.box(0.21, 0.21, 0.21, bright, steel, 0, 0.73, 0);
-    for (const [ax, az] of [[1, 0], [-1, 0], [0, 1], [0, -1]])
-      b.box(0.08, 0.08, 0.08, st.steel, rgb(0x8a8e96), ax * 0.13, 0.73, az * 0.13, 0.78);
-  } else if (id === 'spear') {
-    b.box(0.05, 1.25, 0.05, st.plank, rgb(0x9a6a4a), 0, 0.4, 0);
-    b.box(0.11, 0.2, 0.05, bright, steel, 0, 1.12, 0);
-    b.box(0.06, 0.1, 0.04, bright, steel, 0, 1.27, 0);
-  } else {
-    b.box(0.042, 0.95, 0.042, st.plank, wood, 0, 0.35, 0);
-    b.box(0.012, 0.95, 0.012, st.cloth, rgb(0xddd8c0), 0.055, 0.35, 0);
+const VM_BONE = { weapon: 1, shield: 2, chain: [3, 4, 5, 6, 7, 8], wand: 10 };   // wand kind i (Object.keys(WANDS)) is bone 10 + i
+const VM_WEAPONS = ['sword', 'dagger', 'mace', 'spear', 'bow'];
+const _vmM1 = new THREE.Matrix4(), _vmM2 = new THREE.Matrix4(), _vmE = new THREE.Euler(), _vmQ = new THREE.Quaternion(), _vmUp = new THREE.Vector3(0, 1, 0), _vmV = new THREE.Vector3(), _vmP = new THREE.Vector3(), _vmS = new THREE.Vector3(1, 1, 1);
+const VM_HIDE = new THREE.Matrix4().makeScale(0, 0, 0);
+
+// A leather-wrapped grip: a lathe with n raised wraps between y0 and y1 (upgrades' gripGeo).
+function vmGrip(b, r, y0, y1, n, st, col, x = 0, y = 0, z = 0) {
+  const pts = [[0, y0]];
+  for (let i = 0; i <= n * 2; i++) pts.push([r + (i % 2 ? 0.004 : 0), y0 + (y1 - y0) * i / (n * 2)]);
+  pts.push([0, y1]);
+  b.lathe(pts, 8, st, col, x, y, z);
+}
+// A ball (full sizes, not radii).
+const vmBall = (b, d, st, col, x, y, z, dy = d) => b.ell(d, dy, d, st, col, x, y, z);
+
+// Ian's Hog's veins (upgrades' VEIN_TEX, a 64 x 256 canvas of branching reddish-purple lines on beige, here as vertex colour): thin dark strips laid on the shaft
+// with the same random walk, once per segment so a limp shaft repeats them as the texture did. u runs round the shaft, v along the segment.
+function vmVeins(b, limp, len, st, col) {
+  const r = makeRng(limp ? 11 : 7), R = 0.0315, per = limp ? 6 : 9, steps = limp ? 5 : 7;
+  const at = (u, v) => { const a = u / 64 * Math.PI * 2; return [Math.cos(a) * R, (v / 256 * len) % len, Math.sin(a) * R]; };
+  for (let i = 0; i < per; i++) {
+    let u = r() * 64, v = r() * 256, p = at(u, v);
+    const strip = (q, wd) => {
+      const dx = q[0] - p[0], dy = q[1] - p[1], dz = q[2] - p[2], L = Math.hypot(dx, dy, dz);
+      if (L < 1e-4 || Math.abs(dy) > len * 0.5) return;           // (a vein that wraps past the segment's end is not drawn across it)
+      _vmQ.setFromUnitVectors(_vmUp, _vmV.set(dx / L, dy / L, dz / L));
+      b.pushMat(_vmM1.compose(_vmP.set((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2), _vmQ, _vmS));
+      b.box(wd, L, wd * 0.6, st, col, 0, 0, 0); b.pop();
+    };
+    for (let k = 0; k < steps; k++) {
+      u += (r() - 0.5) * 16; v += 14 + r() * 22; const q = at(u, v);
+      strip(q, 0.007 + r() * 0.004); p = q;
+      if (r() < 0.4) strip(at(u + (r() - 0.5) * 22, v + 8 + r() * 10), 0.006);
+    }
   }
-  const mat = stage.makeMaterial();
+}
+
+function vmWeapon(b, id, tier, limp, st, C) {
+  b.bone_(VM_BONE.weapon);
+  const acc = C.tier(tier);
+  if (id === 'sword') {
+    b.blade(0.042, 0.011, 0.82, 0.18, 0.72, st.steel, C.steel, 0, 0.1, 0);
+    for (const z of [0.0125, -0.0125]) b.box(0.012, 0.5, 0.003, st.iron, C.dark, 0, 0.4, z);                       // the fuller: a darker groove down each face
+    vmGrip(b, 0.024, -0.14, 0.085, 4, st.leather, C.leather);
+    b.cyl(0.016, 0.016, 0.34, 6, st.gold, C.brass, 0, 0.1, 0, 0, Math.PI / 2);                                   // crossguard with ball ends, and the pommel
+    for (const x of [-0.17, 0.17]) vmBall(b, 0.052, st.gold, C.brass, x, 0.1, 0);
+    b.box(0.07, 0.05, 0.05, st.gold, C.brass, 0, 0.1, 0); vmBall(b, 0.08, st.gold, C.brass, 0, -0.16, 0);
+    vmBall(b, 0.04, st.gem, acc, 0, 0.1, 0.03); vmBall(b, 0.036, st.gem, acc, 0, -0.16, 0.036);
+  } else if (id === 'dagger') {
+    b.blade(0.03, 0.009, 0.36, 0.13, 0.8, st.steel, C.steel, 0, 0.08, 0);
+    for (const z of [0.0095, -0.0095]) b.box(0.008, 0.2, 0.003, st.iron, C.dark, 0, 0.2, z);
+    vmGrip(b, 0.021, -0.1, 0.07, 4, st.leather, C.leather);
+    b.cyl(0.013, 0.013, 0.15, 6, st.gold, C.brass, 0, 0.08, 0, 0, Math.PI / 2);
+    for (const x of [-0.075, 0.075]) vmBall(b, 0.036, st.gold, C.brass, x, 0.08, 0);
+    vmBall(b, 0.06, st.gold, C.brass, 0, -0.12, 0); vmBall(b, 0.028, st.gem, acc, 0, -0.12, 0.026);
+  } else if (id === 'mace') {
+    b.cyl(0.022, 0.026, 0.8, 7, st.wood, C.wood, 0, 0.3, 0);
+    vmGrip(b, 0.03, -0.14, 0.2, 4, st.leather, C.leather);
+    vmBall(b, 0.2, st.iron, C.dark, 0, 0.72, 0);                                                                   // the head, a flanged collar and two rings
+    b.cyl(0.075, 0.032, 0.07, 8, st.iron, C.dark, 0, 0.6, 0); b.cyl(0.05, 0.05, 0.02, 8, st.iron, C.dark, 0, 0.535, 0); b.cyl(0.044, 0.044, 0.02, 8, st.iron, C.dark, 0, 0.5, 0);
+    const T = (1 + Math.sqrt(5)) / 2;                                                                              // spikes along the 12 corners of an icosahedron
+    for (const [a, c, d] of [[-1, T, 0], [1, T, 0], [-1, -T, 0], [1, -T, 0], [0, -1, T], [0, 1, T], [0, -1, -T], [0, 1, -T], [T, 0, -1], [T, 0, 1], [-T, 0, -1], [-T, 0, 1]]) {
+      _vmV.set(a, c, d).normalize(); _vmQ.setFromUnitVectors(_vmUp, _vmV);
+      b.pushMat(_vmM1.compose(_vmP.set(_vmV.x * 0.135, 0.72 + _vmV.y * 0.135, _vmV.z * 0.135), _vmQ, _vmS)); b.cyl(0, 0.026, 0.1, 5, st.steel, C.steel, 0, 0, 0); b.pop();
+    }
+    vmBall(b, 0.068, st.gold, C.brass, 0, -0.16, 0); vmBall(b, 0.032, st.gem, acc, 0, -0.16, 0.03); vmBall(b, 0.028, st.gem, acc, 0, 0.535, 0.05);
+  } else if (id === 'spear') {
+    // Ian's Hog: held pointing forward (the pose tilts it). Ready: a straight veined shaft on bone 1, a long leaf blade and a red tassel. Limp: the same spear in 5 joints
+    // (bones 3-8) that sag and flop (limpStep) to a hanging, greyed-out tip.
+    const skin = rgb(limp ? 0xcbbfa8 : 0xe6d4ae), vein = rgb(limp ? 0xa88d88 : 0xae5a63), blade = rgb(limp ? 0x8e8a92 : 0xd8dce4), gold = rgb(limp ? 0x8a8068 : 0xd9a830), red = rgb(limp ? 0x8a6068 : 0xc02a2a);
+    const SEGS = limp ? 5 : 1, LEN = 2.0 / SEGS, chain = VM_BONE.chain, base = limp ? 0 : -0.1;   // (a limp segment's bone sits at its own base; the ready shaft starts 0.1 m below the grip origin)
+    for (let i = 0; i < SEGS; i++) {
+      b.bone_(limp ? chain[i] : VM_BONE.weapon);
+      b.cyl(0.028, 0.03, LEN, 8, st.skin, skin, 0, base + LEN / 2, 0);
+      b.push(0, base, 0); vmVeins(b, limp, LEN, st.flat, vein); b.pop();
+    }
+    const ty = limp ? 0 : base + 2.0;
+    b.bone_(limp ? chain[5] : VM_BONE.weapon);                                                                     // the tip: collar, leaf blade, tassel
+    b.cyl(0.045, 0.045, 0.06, 8, st.gold, gold, 0, ty + 0.02, 0);
+    b.blade(0.06, 0.016, 0.5, 0.24, 0.62, st.steel, blade, 0, ty + 0.05, 0);
+    b.cyl(0.05, 0, 0.22, 6, st.cloth, red, 0, ty - 0.1, 0);
+    b.bone_(VM_BONE.weapon);
+    vmGrip(b, 0.036, 0, 0.3, 8, st.leather, C.leather, 0, 0.05, 0);
+    b.cyl(0.03, 0, 0.12, 6, st.steel, blade, 0, -0.16, 0);
+  } else {                                                                                                         // bow
+    b.push(0, 0, 0, -0.75);                                                                                        // turned a little so its curve shows from behind
+    const zOf = t => -0.17 * (1 - t * t) + 0.02 * Math.abs(t) ** 4, N = 16;
+    for (let i = 0; i < N; i++) {
+      const t0 = -1 + 2 * i / N, t1 = -1 + 2 * (i + 1) / N, y0 = 0.52 * t0, y1 = 0.52 * t1, z0 = zOf(t0), z1 = zOf(t1);
+      b.push(0, (y0 + y1) / 2, (z0 + z1) / 2, 0, 0, Math.atan2(z1 - z0, y1 - y0));                                 // a limb segment, turned about x along the curve
+      b.cyl(0.017, 0.017, Math.hypot(y1 - y0, z1 - z0) + 0.004, 5, st.wood, C.wood, 0, 0, 0); b.pop();
+    }
+    vmGrip(b, 0.03, -0.09, 0.09, 4, st.leather, C.leather, 0, 0, -0.17);
+    for (const y of [0.52, -0.52]) vmBall(b, 0.044, st.gold, C.brass, 0, y, zOf(1));
+    b.cyl(0.004, 0.004, 1.04, 3, st.cloth, C.string, 0, 0, zOf(1));
+    b.cyl(0.034, 0.034, 0.02, 8, st.gem, acc, 0, 0.1, -0.17);
+    b.pop();
+  }
+}
+
+// The round shield, built facing +y and turned to face -z: what the player sees is the BACK (planks with dark seams, a steel-bound rim, a leather forearm strap
+// and a grip bar on brackets). The face is the tier's colour.
+function vmShield(b, tier, st, C) {
+  b.bone_(VM_BONE.shield);
+  b.push(0, 0, 0, 0, 0, -Math.PI / 2);
+  b.cyl(0.3, 0.3, 0.05, 16, st.wood, C.wood, 0, -0.025, 0);
+  b.cyl(0.09, 0.285, 0.06, 16, st.face, C.tier(tier), 0, 0.03, 0);
+  b.ring(0.288, 0.03, 20, 5, st.steel, C.steel, 0, -0.02, 0, true);
+  vmBall(b, 0.17, st.steel, C.steel, 0, 0.055, 0, 0.094);
+  for (const x of [-0.09, 0.09]) b.box(0.03, 0.05, 0.05, st.steel, C.steel, x, -0.065, 0.02);
+  b.box(0.56, 0.012, 0.045, st.iron, C.dark, 0, 0.058, 0); b.box(0.045, 0.012, 0.56, st.iron, C.dark, 0, 0.058, 0);
+  for (const x of [-0.14, 0, 0.14]) b.box(0.008, 0.004, 0.5, st.iron, C.dark, x, -0.052, 0);
+  for (const z of [0.15, -0.15]) b.box(0.24, 0.026, 0.06, st.leather, C.leather, 0, -0.07, z);
+  b.cyl(0.017, 0.017, 0.2, 6, st.leather, C.leather, 0, -0.085, 0.02, 0, Math.PI / 2);
+  for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3; vmBall(b, 0.036, st.gold, C.brass, Math.cos(a) * 0.2, 0.05, Math.sin(a) * 0.2); }
+  b.pop();
+}
+
+// A wand: slim shaft, grip, brass bands and cup, and a glowing crystal in the wand's colour (with its faint halo, a see-through ball by the dither).
+function vmWand(b, kind, bone, st, C) {
+  b.bone_(bone);
+  const c = rgb(parseInt(WANDS[kind].color.slice(1), 16));
+  b.cyl(0.008, 0.014, 0.55, 7, st.wood, C.wood, 0, 0.22, 0);
+  vmGrip(b, 0.018, -0.06, 0.1, 3, st.leather, C.leather);
+  b.cyl(0.02, 0.02, 0.022, 8, st.gold, C.brass, 0, -0.07, 0); b.cyl(0.017, 0.017, 0.014, 8, st.gold, C.brass, 0, 0.12, 0); b.cyl(0.026, 0, 0.06, 6, st.gold, C.brass, 0, 0.5, 0);
+  vmBall(b, 0.06, st.glow, c, 0, 0.55, 0, 0.108);
+  b.alpha_(0.16); vmBall(b, 0.108, st.glow, c, 0, 0.55, 0, 0.156); b.alpha_(1);
+  if (kind === 'bust') for (const [d, y] of [[0.09, 0.42], [0.06, 0.34], [0.044, 0.27]]) vmBall(b, d, st.flat, rgb(0xffffff), 0.025, y, 0.02);   // drips of white goo
+}
+
+// The whole first-person mesh for a weapon: bone 1 the weapon, bone 2 the shield (opts.shield = its tier, or omit), bones 10+ every wand. opts.limp: Ian's Hog gone soft.
+// opts.mat reuses a material (the viewmodel keeps one for good, so swapping weapons compiles nothing and leaks nothing); the geometry is the mesh's own.
+function buildViewModel(stage, id, tier, opts = {}) {
+  const limp = !!opts.limp && id === 'spear', shield = opts.shield === undefined ? -1 : opts.shield | 0;
+  const st = { ...styles(), gem: surf('gold', 0.22), face: surf('metal', 0.1), glow: surf('flat', 1) };
+  const C = { steel: rgb(0xc6ccd8), dark: rgb(0x4a4e58), leather: rgb(0x4a2c16), wood: rgb(0x7a5230), brass: rgb(0xd2a634), string: rgb(0xe8e2c4), tier: t => rgb((TIERS[t] || TIERS[0]).hex) };
+  const b = new Batch(4096); b.held = true;
+  vmWeapon(b, id, tier | 0, limp, st, C);
+  if (shield >= 0) vmShield(b, shield, st, C);
+  Object.keys(WANDS).forEach((k, i) => vmWand(b, k, VM_BONE.wand + i, st, C));
+  const verts = {}; for (let i = 0; i < b.n; i++) verts[b.bone[i]] = (verts[b.bone[i]] || 0) + 1;
+  const mat = opts.mat || stage.makeMaterial(), U = mat.uniforms.uBones.value;
+  for (let i = 1; i < 16; i++) U[i].copy(i === VM_BONE.weapon ? _vmM1.identity() : VM_HIDE);
   const mesh = new THREE.Mesh(b.finish(), mat);
   mesh.frustumCulled = false;
   mesh.renderOrder = 5;
-  mesh.scale.setScalar(0.37);      // held, not brandished at the lens
+  mesh.userData.vm = { id, tier: tier | 0, limp, shield, verts, wands: Object.keys(WANDS) };
   return mesh;
+}
+
+// Ian's Hog's limp chain: bone 3 is the shaft's base (0.1 m below the grip origin); each joint is placed one segment up its parent and turned by the spring chain's
+// angles (x, then z, as upgrades' Group rotation did). W is the weapon's pose matrix; U the material's bone table.
+function vmChain(U, W) {
+  const LEN = 2.0 / LIMP_N, c = VM_BONE.chain;
+  U[c[0]].copy(W).multiply(_vmM1.makeTranslation(0, -0.1, 0));
+  for (let i = 0; i < LIMP_N; i++) {
+    _vmM1.makeTranslation(0, LEN, 0); _vmM2.makeRotationFromEuler(_vmE.set(LIMP.ax[i], 0, LIMP.az[i], 'XYZ'));
+    U[c[i + 1]].copy(U[c[i]]).multiply(_vmM1).multiply(_vmM2);
+  }
 }

@@ -38,7 +38,8 @@ function startAttack() {
 function playerHit() {
   const w = wstats();
   const t = findMeleeTarget(player, eyeY(), enemies, floor, w.reach);
-  if (!t) { if (!smashChest(w)) loud(2); return; }     // nothing there: maybe a locked chest is
+  if (typeof coop !== 'undefined' && coop.on && coop.melee(t, w)) return;   // co-op: the swing met the partner first (friendly fire)
+  if (!t) { if (!smashChest(w) && !cutBell(w)) loud(2); return; }     // nothing there: maybe a locked chest is, or a tripwire bell (cut: no ring, no noise)
   if (!t.zone) { loud(2); HUD.mark('aim off', '#aaa'); return; }
   dealHit(t.e, t.zone, w.dmg, w, w.noise);
 }
@@ -51,7 +52,8 @@ function dealHit(e, zone, base, w, noise) {
   const guarded = !sneak && e.stun <= 0 && e.T.blockFront < 1
     && (-Math.sin(e.yaw) * (player.x - e.x) - Math.cos(e.yaw) * (player.z - e.z)) > 0;
   const dmg = base * Math.min(TUNE.damageCap, ZONE_MUL[zone]) * (sneak ? Math.min(w.sneak, e.sneakCap) : 1) * (guarded ? e.T.blockFront : 1)
-    * (inv.buffs.might > 0 ? 1.4 : 1) * PD.dmgMul * (e.resist[zone] || 1);
+    * (inv.buffs.might > 0 ? 1.4 : 1) * PD.dmgMul * (e.resist[zone] || 1) * (e.bs ? bossTakeMul(e, zone) : 1);   // (a boss's open window: Spore Burst, Shatter Nova)
+  if (coop.guest) return coopGuestHit(e, zone, dmg, sneak, guarded, w, noise);   // co-op guest: the host owns the enemy and only gets the claim
   const killed = e.hurt(dmg, player);
   // A silent kill is silent: the blow that lands it gets no impact sound.
   if (!(killed && sneak)) Sfx.play('hit');
@@ -80,13 +82,14 @@ function hogKill() {
 function bash() {
   if (cb.bashCd > 0) return;
   const tired = tiredFor(SHIELD.bashStam);
-  spend(SHIELD.bashStam); cb.bashCd = SHIELD.bashCd / (tired ? TUNE.exhaustedAtkMul : 1); loud(SHIELD.noise);
+  spend(SHIELD.bashStam); cb.bashCd = SHIELD.bashCd / (tired ? TUNE.exhaustedAtkMul : 1); cb.bash = 0.25; cb.bashSlow = tired; loud(SHIELD.noise);   // (cb.bash: the shield thrust animation, js/main.js updateViewmodel)
   if (tired) exhaustedHint();
   Sfx.play('swing');
   const t = findMeleeTarget(player, eyeY(), enemies, floor, SHIELD.bashReach);
   if (!t) return;
   const e = t.e, sh = inv.equip.offhand;
-  if (e.hurt(SHIELD.bashDmg * TIERS[sh.tier].mul, player)) { if (e.boss) bossDefeated(e); else makeCorpse(e, false); HUD.mark('KILLED', '#ffd23a'); return; }
+  if (coop.guest) { coop.hit(e, SHIELD.bashDmg * TIERS[sh.tier].mul * (e.bs ? bossTakeMul(e, 'body') : 1), 'body', false, true, { status: 'stun', dur: SHIELD.bashStun }); HUD.mark('BASH', '#7fe8ff'); return; }   // co-op guest: the host takes the bash
+  if (e.hurt(SHIELD.bashDmg * TIERS[sh.tier].mul * (e.bs ? bossTakeMul(e, 'body') : 1), player)) { if (e.boss) bossDefeated(e); else makeCorpse(e, false); HUD.mark('KILLED', '#ffd23a'); return; }
   const stunned = e.addStatus('stun', SHIELD.bashStun);
   if (stunned) discover('status:stun', 'Stun');
   const dx = e.x - player.x, dz = e.z - player.z, d = Math.hypot(dx, dz) || 1;
@@ -104,42 +107,71 @@ function hitStatuses(e, zone) {
   else if (e.weaponKind === 'dagger') addStatus('bleed');
 }
 
-function resolveEnemyAttack(e, zone) {
+// One blow, arrow or blast reaching you. `ranged`: it came from a shot (no parry stagger, no
+// knockback from the blow itself). shotMv / shotDmg: a boss's projectile brings its own move and
+// damage multiplier, so a shot landing mid-telegraph never touches the boss's live e.mv / e.hitMul.
+// src: where the hit came from, for the damage arrow on the HUD (default the attacker).
+function resolveEnemyAttack(e, zone, ranged = false, shotMv = null, shotDmg = 1, src = e) {
   if (inSafe) return;
+  if (e.T.thief && !ranged) { stealGold(e); return; }                 // a thief's blow takes gold, and no block stops it
   const w = wstats();
   const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
   const dx = e.x - player.x, dz = e.z - player.z, d = Math.hypot(dx, dz) || 1;
   const facing = (dx * fx + dz * fz) / d > 0.2;
-  const full = TUNE.enemyDmg * e.dmgMul * (e.boss ? TUNE.bossDmgMul : 1) * ZONE_MUL[zone] * (1 - inv.armorRed(zone));
+  const full = TUNE.enemyDmg * e.dmgMul * (shotMv ? shotDmg : e.hitMul || 1) * ZONE_MUL[zone] * (1 - inv.armorRed(zone));
+  if (!shotMv) e.hitMul = 1;
+  const mv = shotMv || e.mv;                                           // a boss's move in play (js/boss.js)
+  if (mv && mv.ground && !ranged) { groundHit(e, mv, zone, full, facing, w, -dx / d, -dz / d, src); return; }   // circles, floor lines, shockwaves: a block only softens them
   const bs = blockStats();
   if (cb.block && facing && !w.ranged) {
-    if (bs.low && zone !== 'legs') HUD.mark('HIGH HIT: guard is low', '#ff6a4a');
-    else if (!bs.low && zone === 'legs' && !bs.legs) HUD.mark('LEG SWEEP: look down to guard low', '#ff6a4a');
-    else if (zone === 'legs' && bs.legs) {                     // a shield covers most of a sweep
+    const lowG = bs.low && !ranged;                                    // low guard: covers legs only
+    if (lowG && zone !== 'legs') HUD.mark('HIGH HIT: guard is low', '#ff6a4a');
+    else if (!lowG && zone === 'legs' && !bs.legs) HUD.mark('LEG SWEEP: look down to guard low', '#ff6a4a');   // goes under a high guard
+    else if (zone === 'legs' && bs.legs) {                             // a shield covers most of a low sweep
       const c = bs.cost * SHIELD.legsCost;
-      if (cb.stamina >= c || dev.on) { spend(c); HUD.mark('LOW BLOCK', '#cfe'); loud(5); cb.atk = null; damage(full * SHIELD.legsTake, e); return; }
-      cb.stamina = 0; HUD.mark('GUARD BROKEN', '#ff6a4a'); damage(full * 0.5, e); hitStatuses(e, zone); return;
-    } else if (cb.blockT <= bs.parryWin) {
-      e.stun = 1.0; e.winding = false; e.atkCd = 0.6;
+      if (cb.stamina >= c || dev.on) { spend(c); HUD.mark('LOW BLOCK', '#cfe'); loud(5); cb.atk = null; damage(full * SHIELD.legsTake, src); return; }
+      cb.stamina = 0; HUD.mark('GUARD BROKEN', '#ff6a4a'); damage(full * 0.5, src); hitStatuses(e, zone); return;
+    }
+    else if (cb.blockT <= bs.parryWin && !(mv && mv.parry === false)) {   // (a boss move with parry: false is only blocked)
+      if (!ranged) { e.stun = 1.0; e.winding = false; e.atkCd = 0.6; if (coop.guest) coop.parried(e); }  // (co-op: a guest tells the host, whose enemy it really is) parrying a blow staggers the attacker (a boss too: enemy.js calls bossStagger), an arrow just stops
       cb.stamina = Math.min(STAMINA_MAX, cb.stamina + TUNE.parryRestore);
-      HUD.mark('PARRY', '#7fe8ff'); loud(5); return;
+      HUD.mark(ranged ? 'ARROW BLOCKED' : 'PARRY', '#7fe8ff'); loud(5); return;
     } else if (bs.cost > 0) {
-      if (cb.stamina >= bs.cost || dev.on) { spend(bs.cost); cb.stamina = Math.min(STAMINA_MAX, cb.stamina + bs.cost * TUNE.blockRefund); HUD.mark('BLOCKED', '#cfe'); loud(5); return; }
-      cb.stamina = 0; HUD.mark('GUARD BROKEN', '#ff6a4a'); damage(full * 0.5, e); hitStatuses(e, zone); return;
+      if (cb.stamina >= bs.cost || dev.on) { spend(bs.cost); cb.stamina = Math.min(STAMINA_MAX, cb.stamina + bs.cost * TUNE.blockRefund); HUD.mark(ranged ? 'ARROW BLOCKED' : 'BLOCKED', '#cfe'); loud(5); return; }
+      cb.stamina = 0; HUD.mark('GUARD BROKEN', '#ff6a4a'); damage(full * 0.5, src); hitStatuses(e, zone); return;
     }
   }
-  if (cb.iframe > 0) return;
   cb.atk = null;
-  if (e.T.thief) { stealGold(e); return; }
-  damage(full, e);
+  damage(full, src);
   hitStatuses(e, zone);
+  if (mv && mv.status) moveStatus(mv);
+  if (mv && mv.knock && !ranged) applyKnock(-dx, -dz, mv.knock);
 }
 
-// A thief's blow takes gold instead of health; it drops it all when it dies.
+// A boss's ground move (red telegraph) landing on you. No parry, no stagger. Blocking (facing it, stamina paid as a normal block) lets only mv.blockTake of the damage
+// through (0.5; a shield takes less: x SHIELD.legsTake) and skips the status; the knockback (mv.knock metres, away from the boss) happens either way.
+function groundHit(e, mv, zone, full, facing, w, nx, nz, src) {
+  const bs = blockStats();
+  let take = 1, broke = false;
+  // Same cover rule as a normal hit: a low guard only covers a legs-zone move, a high guard covers head/body ones (a leg sweep goes under it), a shield covers both.
+  const covers = bs.legs || (bs.low ? zone === 'legs' : zone !== 'legs');
+  if (cb.block && facing && !w.ranged && !covers) HUD.mark(zone === 'legs' ? 'LEG SWEEP: look down to guard low' : 'HIGH HIT: guard is low', '#ff6a4a');
+  if (cb.block && facing && !w.ranged && bs.cost > 0 && covers) {
+    if (cb.stamina >= bs.cost || dev.on) { spend(bs.cost); cb.stamina = Math.min(STAMINA_MAX, cb.stamina + bs.cost * TUNE.blockRefund); take = (mv.blockTake === undefined ? 0.5 : mv.blockTake) * (bs.legs ? SHIELD.legsTake : 1); HUD.mark('BRACED: it still hurts', '#cfe'); loud(5); }
+    else { cb.stamina = 0; HUD.mark('GUARD BROKEN', '#ff6a4a'); take = 0.5; broke = true; }   // a broken guard: half damage and the statuses, like the normal path
+  }
+  if (take === 1) cb.atk = null;
+  damage(full * take, src);
+  if (take === 1 || broke) { hitStatuses(e, zone); if (mv.status) moveStatus(mv); }
+  if (mv.knock) applyKnock(nx, nz, mv.knock);
+}
+function moveStatus(mv) { addStatus(mv.status, mv.statusDur); }
+
+// A thief's blow takes gold instead of health; it drops it all when it dies. A jolt, no damage, no block.
 function stealGold(e) {
   const n = Math.min(inv.gold, 25);
   inv.gold -= n; e.loot += n;
-  damage(3, e);
+  hitReaction(4, e);
   e.startFlee(player);
   flash(n ? `Thief! ${n} gold stolen. Kill it to get it back.` : 'A thief rifles your pockets and finds nothing.', 'bad');
   discover('enemy:thief', 'Thief Goblin');
@@ -147,7 +179,7 @@ function stealGold(e) {
 
 // ---- dash and knockback ---------------------------------------------------
 function tryDash() {
-  if (state !== 'play' || cb.dashCd > 0 || (cb.dash.n < 1 && !dev.on) || cb.eat || cb.draw || player.dashS.t > 0
+  if (state !== 'play' || cb.dashCd > 0 || (cb.dash.n < 1 && !dev.on) || cb.eat || cb.draw || knock.m > 0 || player.dashS.t > 0
       || pst.has('stun') || pst.has('daze') || pst.moveMul() < 0.3) return false;
   if (!dev.on && cb.stamina < TUNE.dashStam) return false;
   spend(TUNE.dashStam); cb.dashCd = TUNE.dashCd; if (cb.dash.n > 0) cb.dash.n--; cb.iframe = PD.dashIframe;
@@ -156,6 +188,30 @@ function tryDash() {
   return true;
 }
 
+// Knockback: a short eased slide (about a quarter second) of `metres` along (dx, dz), stepped through the player's own collision (walls and props), so it never carries you
+// through a wall: a blocked step slides along the wall or ends the push. One shared state, no allocation.
+const knock = { dx: 0, dz: 0, m: 0, t: 0, dur: 0.25, done: 0 };
+function applyKnock(dx, dz, metres) {
+  let d = Math.hypot(dx, dz); if (!(metres > 0) || inSafe) return;
+  if (d < 1e-6) { dx = Math.sin(player.yaw); dz = Math.cos(player.yaw); d = 1; }   // dead centre of the blast (a dragon landing on you): back the way you face
+  player.dashS.t = 0;                                                                // a shove ends a dash
+  knock.dx = dx / d; knock.dz = dz / d; knock.m = metres; knock.t = 0; knock.done = 0; knock.dur = 0.2 + 0.03 * metres;
+}
+function stepKnock(dt) {
+  if (knock.m <= 0) return;
+  knock.t = Math.min(knock.dur, knock.t + dt);
+  const u = knock.t / knock.dur;
+  let rem = knock.m * (1 - (1 - u) * (1 - u)) - knock.done;                          // ease out
+  while (rem > 1e-4) {
+    const s = Math.min(rem, 0.2), mx = knock.dx * s, mz = knock.dz * s;
+    let moved = false;
+    if (!player.blocked(floor, player.x + mx, player.z)) { player.x += mx; moved = true; }
+    if (!player.blocked(floor, player.x, player.z + mz)) { player.z += mz; moved = true; }
+    if (!moved) { knock.m = 0; return; }
+    knock.done += s; rem -= s;
+  }
+  if (u >= 1) knock.m = 0;
+}
 // ---- the bow --------------------------------------------------------------
 function startDraw(w) {
   if (cb.draw || inv.swapT > 0) return;
@@ -176,6 +232,7 @@ function launch(kind, speed, gravity, extra) {
   const a = { slot: projectiles.take(kind), kind, x: player.x + dx * 0.5, y: eyeY() - 0.1, z: player.z + dz * 0.5,
               vx: dx * speed, vy: dy * speed, vz: dz * speed, gravity, owner: 'player', life: 4, ...extra };
   shots.push(a);
+  coopHook('shot', a);                                                // co-op: the partner sees it as a ghost shot
   return a;
 }
 function fireArrow(frac) {
@@ -206,7 +263,7 @@ function zapWand(it) {
   if (it.charges <= 0) { flash(`The ${WANDS[it.kind].name} is empty. A Recharge Wand would fill it.`); return; }
   const tired = tiredFor(WAND.stam);
   spend(WAND.stam); hunger.fight = 3; cb.atk = null; cb.block = false;
-  cb.zap = { t: 0, dur: WAND.cd, slow: tired };
+  cb.zap = { t: 0, dur: WAND.cd, slow: tired, kind: it.kind };   // (kind: which wand the off hand raises, updateViewmodel)
   if (tired) exhaustedHint();
   const W = WANDS[it.kind];
   launch(it.kind, WAND.speed, 0, { wand: it.kind, life: WAND.range / WAND.speed });
@@ -215,14 +272,17 @@ function zapWand(it) {
   if (--it.charges <= 0) { inv.remove(it); flash(`The ${W.name} crumbles to dust.`); }
   else if (it.charges === 1) flash(`The ${W.name} is nearly spent (1 charge).`);
 }
+const wandFxY = e => Math.max(0.3, Math.min(1.5, (e.T.height || 1.7) * 0.6 * (e.scaleK || 1))) + (e.alt || 0);   // about its chest (the wire carries a height; Reforged draws the impact as a floor ring)
 function hurtByWand(e, dmg) {                                  // wands ignore armour and hit zones
-  const killed = e.hurt(dmg * PD.dmgMul, player);
+  const killed = e.hurt(dmg * PD.dmgMul * (e.bs ? bossTakeMul(e, 'body') : 1), coop.src || player);   // (a boss's open window counts for a bash and a wand too; co-op: coop.src is the guest whose bolt it was)
   Sfx.play(killed ? 'edie' : 'ehurt');
   if (killed) { if (e.boss) bossDefeated(e); else makeCorpse(e, false); }
   return killed;
 }
 function applyWand(kind, e) {
+  if (coop.guest) return coop.wand(kind, e);                       // co-op guest: the host works the whole wand (damage, statuses, push, chain)
   const W = WANDS[kind], tag = s => discover('status:' + s, STATUS[s].name);
+  if (coop.host && !coop.src) coop.fx(0, kind, e.x, wandFxY(e), e.z, 1);   // (the guest's own bolt already flashed on its screen when it landed)
   if (kind === 'fire') {
     const dead = hurtByWand(e, W.dmg), burn = !dead && gameRng() < WAND.burnChance && e.addStatus('burn');
     if (burn) tag('burn');
@@ -237,10 +297,11 @@ function applyWand(kind, e) {
   } else if (kind === 'lightning') {
     if (!hurtByWand(e, W.dmg) && e.addStatus('stun', W.stun)) tag('stun');
     const o = nearestOther(e, enemies, W.chain);
+    if (o && coop.host) coop.fx(0, 'lightning', o.x, wandFxY(o), o.z, 0.7);
     if (o && !hurtByWand(o, W.chainDmg) && o.addStatus('stun', W.chainStun)) tag('stun');
     HUD.mark(o ? 'LIGHTNING ARCS' : 'LIGHTNING +STUN', '#ffe84a');
   } else if (kind === 'force') {
-    const dx = e.x - player.x, dz = e.z - player.z, d = Math.hypot(dx, dz) || 1;
+    const by = coop.src || player, dx = e.x - by.x, dz = e.z - by.z, d = Math.hypot(dx, dz) || 1;   // (co-op: pushed away from whoever zapped)
     let hitWall = false;
     if (!e.boss && !e.st.has('stuck')) {
       collider.props = floor.solids; collider.radius = e.r;
@@ -252,6 +313,7 @@ function applyWand(kind, e) {
       e.rp = 0;
     }
     if (bossFxGet()) bossFx.ping(e.x, e.z, hitWall ? 2.6 : 1.8, 0xc58aff, 0.35);
+    if (coop.host) coop.fx(1, 'force', e.x, 0, e.z, hitWall ? 2.6 : 1.8);
     hurtByWand(e, W.dmg + (hitWall ? W.wallDmg : 0));
     HUD.mark(hitWall ? 'FORCE: SLAMMED' : 'FORCE', '#c58aff');
   } else if (kind === 'bust') {
@@ -267,7 +329,8 @@ function playRage(it) {
   if (cb.rageCd > 0) { flash('The recorder is still rewinding.'); return; }
   cb.rageCd = RAGE.cd; loud(RAGE.noise);
   if (bossFxGet()) bossFx.ping(player.x, player.z, RAGE.radius, 0xff3a2a, 0.7);
-  const victims = rageVictims(enemies, player.x, player.z).filter(e => e.enrage(RAGE.dur, player.x, player.z));
+  if (coop.host) coop.fx(1, 'rage', player.x, 0, player.z, RAGE.radius);
+  const victims = coop.guest ? coop.rage() : rageVictims(enemies, player.x, player.z).filter(e => e.enrage(RAGE.dur, player.x, player.z));
   discover('item:rage', "Hanahan's Rage");
   try {
     if (SPEAK && !Sfx.muted) { SPEAK.cancel(); const u = new SpeechSynthesisUtterance(RAGE_LINES[Math.floor(Math.random() * RAGE_LINES.length)]); u.pitch = 0.55; u.rate = 1.15; u.volume = Sfx.volume; SPEAK.speak(u); }
@@ -283,37 +346,34 @@ function playRage(it) {
 // ---------------------------------------------------------------------------
 const MAX_STUCK = 14;                 // recoverable arrows lying about (the pool is shared with live shots)
 
-// opt: time (seconds in the air: an exact lob onto the target, `speed` ignored),
-// grav (overrides the kind's), mv (the boss move that threw it), ring (index of
-// a fireball's landing ring).
-function fireShot(from, kind, speed, tx, ty, tz, owner, dmg, opt = {}) {
+// An enemy's shot: an archer's arrow, a shaman's hex, a boss's crow, cleaver, bottle or fireball. s: { from (the shooter), kind,
+// speed, x/y/z (muzzle; default the shooter and 1.25 m up), tx/tz (aim; default you), time (an exact lob onto the spot, `speed`
+// ignored), dmg (a multiplier), mv (the boss move that threw it), ring (the telegraph ring a fireball lands in), fan (radians the
+// aim is turned about the vertical) }. Returns false when it could not be loosed.
+function spawnEnemyShot(s) {
   if (!projectiles) projectiles = buildProjectiles(stage);
-  const K = PROJ_KINDS[kind] || PROJ_KINDS.arrow;
-  const sy = from.y !== undefined ? from.y : 1.25;
-  const g = opt.grav ?? K.grav;
-  let vx = tx - from.x, vy = ty - sy, vz = tz - from.z;
-  if (opt.time) {                       // ballistic: lands on the target `time` s from now
-    const t = opt.time;
-    vx /= t; vz /= t; vy = (vy + 0.5 * g * t * t) / t;
-  } else {
-    const d = Math.hypot(vx, vy, vz) || 1;
-    // Lead the drop: lift the launch by roughly what gravity takes back in flight.
-    const tof = d / speed;
-    vy += 0.5 * g * tof * tof;
-    const k = speed / (Math.hypot(vx, vy, vz) || 1);
-    vx *= k; vy *= k; vz *= k;
-  }
-  shots.push({ slot: projectiles.take(kind), kind, x: from.x, y: sy, z: from.z,
-               vx, vy, vz, gravity: g, owner, dmg, life: 4, mv: opt.mv || null, ring: opt.ring ?? -1 });
-  Sfx.play(kind === 'arrow' || kind === 'bolt' ? 'bow' : kind === 'bottle' ? 'swing' : 'wand_' + (kind === 'hex' ? 'sleep' : kind === 'spore' ? 'frost' : kind), 0.8);
-  loud(4);
+  const e = s.from, kind = BOSS_SHOT[s.kind] || PROJ_KINDS[s.kind] ? s.kind : 'hex', bk = BOSS_SHOT[kind];
+  const g = bk ? bk.g : kind === 'arrow' ? 4 : 0;                                  // arrows drop, boss shots by their table, the rest fly flat
+  const sx = s.x !== undefined ? s.x : e.x, sy = s.y !== undefined ? s.y : 1.25, sz = s.z !== undefined ? s.z : e.z;
+  const tgt = coop.shotTgt || player;                                              // co-op: the host aims a shot at whichever player the shooter is hunting
+  const tx = s.tx !== undefined ? s.tx : tgt.x, ty = s.time ? 0.05 : eyeY() - 0.3, tz = s.tz !== undefined ? s.tz : tgt.z;   // (a lobbed fireball: its own landing spot on the floor, s.time s from now)
+  const dx = tx - sx, dy = ty - sy, dz = tz - sz, dist = Math.hypot(dx, dz) || 1, t = s.time || Math.max(0.05, Math.hypot(dx, dy, dz) / (s.speed || 14));
+  const jitter = s.time ? () => 0 : () => (gameRng() - 0.5) * 0.05 * dist / t;   // a little inaccuracy (none for a fireball: its ring on the floor is exact)
+  const a = { slot: projectiles.take(kind), kind, x: sx, y: sy, z: sz, vx: dx / t + jitter(), vy: (dy + 0.5 * g * t * t) / t, vz: dz / t + jitter(), gravity: g, life: 4,
+              owner: 'enemy', from: e, dmg: s.dmg || 1, mv: s.mv || null, ring: s.ring === undefined ? -1 : s.ring };
+  if (s.fan) { const c = Math.cos(s.fan), n = Math.sin(s.fan), vx = a.vx; a.vx = vx * c - a.vz * n; a.vz = vx * n + a.vz * c; }   // a fan of shots: turn the velocity about the vertical axis
+  if (s.vel) { a.vx = s.vel[0]; a.vy = s.vel[1]; a.vz = s.vel[2]; }              // co-op guest: the host's exact flight (js/net/coop.js 'sp')
+  shots.push(a);
+  coopHook('shotSent', a, s);
+  const snd = { arrow: 'bow', bolt: 'bow', dart: 'bow', bottle: 'swing', axe: 'swing', hex: 'wand_sleep', curse: 'wand_sleep', page: 'wand_sleep', thorn: 'wand_frost', spore: 'wand_frost', shard: 'wand_frost', fire: 'wand_fire', crow: 'wand_lightning' };
+  Sfx.play(snd[kind] || 'wand_sleep', 0.8);
+  return true;
 }
-
 // An arrow that has landed: either it lies there to be picked up, or it is lost.
 function stickArrow(a, hitEnemy) {
   const stuck = shots.reduce((n, s) => n + (s.stuck ? 1 : 0), 0);
   if (!(gameRng() < (hitEnemy ? BOW.recoverHit : BOW.recoverWorld)) || stuck >= MAX_STUCK) return false;
-  a.stuck = true;
+  a.stuck = true; coopHook('stuck', a);
   if (!hitEnemy && a.px !== undefined) { a.x = a.px; a.z = a.pz; }
   a.y = 0.05;
   projectiles.place(a.slot, a.x, a.y, a.z, a.vx || 0.001, 0, a.vz);
@@ -324,9 +384,10 @@ function updateShots(dt) {
   if (!projectiles) return;
   for (let i = shots.length - 1; i >= 0; i--) {
     const a = shots[i];
+    if (a.ghost) { coopGhostStep(a, i, dt); continue; }                 // the partner's shot: flies and vanishes, hurts nobody (js/net/coop.js)
     if (a.stuck) {
       if (Math.hypot(a.x - player.x, a.z - player.z) < 1.0 && inv.arrows < QUIVER_MAX) {
-        inv.arrows++; addLog('Picked up an arrow.', 'good'); projectiles.free(a.slot); shots.splice(i, 1);
+        coopHook('unstuck', a); inv.arrows++; addLog('Picked up an arrow.', 'good'); projectiles.free(a.slot); shots.splice(i, 1);
       }
       continue;
     }
@@ -340,53 +401,53 @@ function updateShots(dt) {
         if (a.ring >= 0) { if (hit.type === 'ground' || hit.type === 'player') fireBurst(a); }     // a fireball hurts with its burst, not itself
         else if (a.mv && a.mv.puddle && hit.type === 'ground') bottleLand(a);
         else if (hit.type === 'player') { enemyShotHit(a); if (a.mv && a.mv.puddle) bossPuddleAdd(a.x, a.z, a.mv); }
-        else if (hit.type === 'ally') hit.e.hurt(a.dmg, a.owner);
+        else if (hit.type === 'ally') allyShotHit(a, hit);
         else if (hit.type === 'hit') dealHit(hit.e, hit.zone, a.dmg, a.w, 0);
-        pending.push({ x: a.x, z: a.z, r: BOW.impactNoise, src: null });
-        if (a.owner === 'player') keep = stickArrow(a, hit.type === 'hit');
+        if (a.owner === 'player') { pending.push({ x: a.x, z: a.z, r: BOW.impactNoise, src: null }); keep = stickArrow(a, hit.type === 'hit'); }
       }
       if (a.ring >= 0) bossTeleOff(a.ring);
       if (!keep) { projectiles.free(a.slot); shots.splice(i, 1); }
       continue;
-    }
-    if (a.life <= 0) { if (a.ring >= 0) bossTeleOff(a.ring); projectiles.free(a.slot); shots.splice(i, 1); continue; }
+    }    if (a.life <= 0) { if (a.ring >= 0) bossTeleOff(a.ring); projectiles.free(a.slot); shots.splice(i, 1); continue; }
     projectiles.place(a.slot, a.x, a.y, a.z, a.vx, a.vy, a.vz);
   }
   projectiles.flush();
 }
 
-// A fireball landing (the Cinder Wyrm's volley): the ground burns there a
-// moment, and anyone within the ring is hit.
+// A fireball landing (the Cinder Wyrm's volley): the ground burns there a moment, and anyone within the ring is hit like by any ground move (a block still hurts, knockback).
 function fireBurst(a) {
-  const mv = a.mv;
-  bossFlameAdd(a.x, a.z, mv.r * 0.6, 1.5);
-  if (inSafe || cb.iframe > 0 || a.owner.dead || Math.hypot(a.x - player.x, a.z - player.z) > mv.r + player.radius) return;
-  damage(a.dmg * (1 - inv.armorRed('body')), a);
-  if (mv.status) addStatus(mv.status, mv.statusDur);
+  const mv = a.mv; bossFlameAdd(a.x, a.z, mv.r * 0.6, 1.5);
+  if (!a.from.dead && Math.hypot(a.x - player.x, a.z - player.z) <= mv.r + player.radius) resolveEnemyAttack(a.from, 'body', false, mv, a.dmg, a);
 }
 
-// A bottle that reached the floor: it leaves an ale puddle, and anyone within
-// its splash radius is hit as by the bottle itself (blockable).
+// A bottle that reached the floor: it leaves an ale puddle, and anyone within its splash radius is hit like by a thrown bottle (blockable).
 function bottleLand(a) {
-  bossPuddleAdd(a.x, a.z, a.mv);
-  if (Math.hypot(a.x - player.x, a.z - player.z) <= a.mv.splash + player.radius) enemyShotHit(a);
+  const mv = a.mv; bossPuddleAdd(a.x, a.z, mv);
+  if (Math.hypot(a.x - player.x, a.z - player.z) <= mv.splash + player.radius) resolveEnemyAttack(a.from, 'body', true, mv, a.dmg, a);
 }
 
+// An enemy shot (arrow, hex, thorn, curse, dart) that reached the player's ally first: arrows hurt by zone, the others apply their status.
+function allyShotHit(a, ev) {
+  const al = ev.e, k = a.kind;
+  if (k === 'thorn') al.addStatus('bleed', 4); else if (k === 'dart') al.addStatus('bleed', 5); else if (k === 'curse') al.addStatus('slow', 5); else if (k === 'hex') al.addStatus(gameRng() < 0.5 ? 'slow' : 'daze', 4);
+  else al.hurt(TUNE.enemyDmg * a.from.dmgMul * ZONE_MUL[ev.zone] * (al.resist[ev.zone] || 1), a.from);
+}
 // Standing in burning ground: bleed, refreshed while you stay.
 function flameBurn() {
   if (!pst.has('bleed')) { discover('status:bleed', STATUS.bleed.name); addLog('Burning: Bleed!', 'bad'); }
   pst.apply('bleed', 3);
 }
 
-// Arrows, bolts, darts and bottles can be blocked; spells cannot.
+// An enemy shot reaching you. A dart, a thorn, a curse and a hex only apply a status (no damage, and no block stops them);
+// every other kind hurts by where it landed, by your height, and a shield or a guard can block it like a blow.
 function enemyShotHit(a) {
-  if (inSafe || cb.iframe > 0) return;
-  const solid = a.kind === 'arrow' || a.kind === 'bolt' || a.kind === 'dart' || a.kind === 'bottle';
-  const facing = (a.vx * -Math.sin(player.yaw) + a.vz * -Math.cos(player.yaw)) < 0;
-  if (solid && cb.block && facing) {
-    const bs = blockStats();
-    if (bs.cost > 0 && (cb.stamina >= bs.cost || dev.on)) { spend(bs.cost); HUD.mark('ARROW BLOCKED', '#cfe'); loud(5); return; }
-  }
-  damage(a.dmg * ZONE_MUL.body * (1 - inv.armorRed('body')), { x: a.x - a.vx, z: a.z - a.vz });
-  if (a.mv && a.mv.status) addStatus(a.mv.status, a.mv.statusDur);
+  if (inSafe) return;
+  const k = a.kind, src = { x: a.x - a.vx, z: a.z - a.vz };            // where it came from, for the damage arrow
+  const stat = (name, dur, mark, col, log) => { hitReaction(4, src); if (pst.apply(name, dur)) discover('status:' + name, STATUS[name].name); HUD.mark(mark, col); addLog(log, 'bad'); };
+  if (k === 'dart') return stat('bleed', 5, 'POISONED', '#7aff5a', 'Poisoned: Bleed!');      // a poison dart: bleed for 5 s
+  if (k === 'thorn') return stat('bleed', 4, 'THORNS', '#6aff6a', 'Thorns: Bleed!');          // thorns make you bleed
+  if (k === 'curse') return stat('slow', 5, 'CURSED', '#9adaff', 'Cursed: Slow!');            // a curse slows you
+  if (k === 'hex') { const s = gameRng() < 0.5 ? 'slow' : 'daze'; return stat(s, 4, 'HEXED', '#c58aff', `Hexed: ${STATUS[s].name}!`); }   // a hex slows or dazes
+  const zone = a.y > player.eye - 0.4 ? 'head' : a.y > 0.65 ? 'body' : 'legs';       // where it landed, by your height
+  resolveEnemyAttack(a.from, zone, true, a.mv, a.dmg, src);                          // a boss's shot: the move's damage, blockable like an arrow (passed in, the boss's own move state is untouched)
 }

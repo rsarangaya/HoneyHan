@@ -16,7 +16,7 @@ Written 2026-11-02, updated with the first round of decisions.
 - (Superseded by section 15) One theme per run for floors 1 to 5, boss tied to that theme.
 - Enemies have a chance to drop loot.
 - Weapon swap is done through quickslots: using a weapon from a quickslot swaps it with the equipped one, and the old weapon goes into that slot (section 5.4).
-- All files stay in `C:\Users\rsarangaya\Downloads\Test2`, no new folder.
+- All files stay in the project folder, no new folder.
 - Pickups go to a backpack only. No auto quickslot. The player equips, drinks and assigns quickslots from an inventory screen (section 12).
 - Equipment has five tiers (Common to Legendary) and armor exists in three slots (section 12).
 - Some rooms are locked and need a key found elsewhere on the floor. One random floor per run has a locked armory (section 12).
@@ -31,7 +31,7 @@ Setting: fantasy, tone not super grim or gritty. In fantasy stories and games a 
 Core tension: every room you loot costs time and noise, and time and noise bring enemies.
 
 ## 2. Reference projects
-Both live in `C:\Users\rsarangaya\OneDrive - JSSI\Documents\ClaudeCodeCloudTest`.
+Both live next to this project folder, in its parent directory (`..\HoneyHan-upgrades` and `..\main`).
 
 **Test1 (Muay Thai FPS)**: Three.js r128, no build step. Reuse: fixed 120 Hz movement and collision (`player.js`), first-person arms (`viewmodel.js`), `Fighter` rig and `Bot` AI (`bot.js`), `defend()` / `strikeMods()` damage tables (`combat.js`), stamina. Drop: ring, ropes, bags, PeerJS versus, pivot, most of the strike list. Missing: any perception (vision, hearing, patrol, alert levels).
 

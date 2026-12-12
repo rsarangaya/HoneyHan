@@ -1,4 +1,4 @@
-﻿// ============================================================================
+// ============================================================================
 //  THE FLOOR GENERATOR
 // ----------------------------------------------------------------------------
 //  Pure grid logic: no THREE, no meshes, no globals written. Given a seed it
@@ -220,14 +220,51 @@ function roomPoint(f, r, k) {
 // A gid is assigned by the generator, which both machines run identically from
 // the shared seed, and never by the builder. So the renderer is free to build
 // in whatever order suits it, and co-op is decoupled from it for good.
+//
+// It is IDEMPOTENT and runs twice: once at the end of layout, and again after
+// every spawn pass (assignEnemyTypes, spreadEnemies, questSpawn) because those
+// add rats, wolves, books, quest enemies. Only what has no gid yet is stamped,
+// continuing from f.gidMax, so the ids already handed out never move. A mimic
+// chest is also an enemy: its prop keeps its own gid and gets `mgid` for the
+// enemy, so a wire id never names two different objects. Nothing here draws a
+// random number: the ids are a function of the lists' order, which is seeded.
+//
+// Things made DURING play (a summon, a boss hazard, a body) take their ids from
+// newGid(f): a host-side counter that starts at f.gidMax, so a mid-game id can
+// never equal a generated one. Only the host calls it; the guest is told.
 function stampIds(f) {
-  let n = 1;
-  for (const list of [f.props, f.decor, f.doors, f.torches, f.enemies]) {
+  let n = f.gidMax || 1;
+  for (const list of [f.props, f.decor, f.doors, f.torches, f.enemies, f.movers]) {
     if (!list) continue;
-    for (const o of list) o.gid = n++;
+    for (const o of list) if (o.gid === undefined) o.gid = n++;
   }
+  if (f.props) for (const p of f.props) if (p.mimic && p.mgid === undefined) p.mgid = n++;
   f.gidMax = n;
   return f;
+}
+const newGid = f => { if (f.gidNext === undefined) f.gidNext = f.gidMax; return f.gidNext++; };
+
+// A hash of everything a peer must agree on: the tile grid, every gid and what it names (kind, spot, type, route, seed). Two machines that built the same
+// floor from the same seed get the same string; any drift (an extra rat, a different type, a moved prop) changes it. Two 32-bit FNV lanes, 16 hex digits.
+function floorFingerprint(f) {
+  let a = 0x811c9dc5, b = 0x9747b28c;
+  const mix = n => { n |= 0; a = Math.imul(a ^ n, 16777619) >>> 0; b = Math.imul(b ^ (n + 0x9e3779b9), 0x85ebca6b) >>> 0; b = (b ^ (b >>> 13)) >>> 0; };
+  const str = s => { s = String(s === undefined ? '' : s); mix(s.length); for (let i = 0; i < s.length; i++) mix(s.charCodeAt(i)); };
+  mix(f.w); mix(f.h);
+  for (let i = 0; i < f.tiles.length; i++) mix(f.tiles[i]);
+  if (f.blocked) for (let i = 0; i < f.blocked.length; i++) mix(f.blocked[i]);
+  mix(f.gidMax | 0);
+  const pt = p => { mix(p.x); mix(p.y); };
+  for (const [name, list] of [['props', f.props], ['decor', f.decor], ['doors', f.doors], ['torches', f.torches], ['movers', f.movers]]) {
+    str(name); if (!list) continue; mix(list.length);
+    for (const o of list) { mix(o.gid); str(o.kind); str(o.lock); pt(o); if (o.mimic) { mix(1); mix(o.mgid); } }
+  }
+  str('enemies'); mix(f.enemies.length);
+  for (const e of f.enemies) {
+    mix(e.gid); str(e.type); pt(e); mix(e.seed); mix(e.route ? e.route.length : 0); for (const p of e.route || []) pt(p);
+    mix(e.boss ? 1 : 0); mix(e.handler === undefined ? -1 : e.handler); mix(e.grp === undefined ? -1 : e.grp); mix(e.qguard ? 1 : 0); str(e.mini && e.mini.name); mix(e.carry ? 1 : 0);
+  }
+  return a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
 }
 
 function generateFloor(seed, floorNum, opts = {}) {
@@ -1007,4 +1044,14 @@ function layoutFloor(seed, floorNum, opts) {
   }
   for (const m of movers) for (let k = 0; k < 4; k++) blocked[(m.y + m.dy * k) * w + m.x + m.dx * k] = 0;   // (the shelves' strips: main.js flips tiles while they move)
   return stampIds({ w, h, tiles, blocked, rooms, start, stairs, props, decor, doors, torches, enemies, shop, quest, ...(L.aisleChance ? { movers } : {}), steps: dist[stairs.y * w + stairs.x] });
+}
+
+// The stairs back up: one flight on the START tile of every floor but floor 1 of stage 1 (floor 1 of a later stage leads back to the previous
+// stage's safe room; stage 5, the final arena, leads back to stage 4's). dir is the side you step on from: +1 = the tile to the south (+z) is open,
+// else -1 (north). Pure data (exactly upgrades' main.js rule); js/world.js draws it and js/main.js stores it as floor.up and upBox.
+function upStairsOf(f, floorNum, stageNum) {
+  if (floorNum <= 1 && stageNum <= 1) return null;
+  const st = f.start, k = (st.y + 1) * f.w + st.x;
+  const open = f.tiles[k] === T_FLOOR || f.tiles[k] === T_START;
+  return { x: st.x, y: st.y, dir: open && !f.blocked[k] ? 1 : -1 };
 }

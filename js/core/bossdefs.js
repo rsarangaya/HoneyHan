@@ -251,3 +251,73 @@ function bossZone(y, e, d) {
   if (h < 0 || h > B[2]) return null;
   return h > B[1] ? 'head' : h > B[0] ? 'body' : 'legs';
 }
+
+// ---- projectiles a boss throws (the shape and arc; the draw is js/gfx/projectiles.js) ----
+// r: size, g: gravity (m/s^2; 0 flies flat). The net code and the co-op tables validate a boss shot's kind against this.
+const BOSS_SHOT = { crow: { color: 0x221a1a, r: 0.16, g: 0, bird: true }, page: { color: 0xe8e0c0, r: 0.15, g: 0, geo: 'page', both: true }, shard: { color: 0x9ad8ff, r: 0.14, g: 0, geo: 'shard' }, bottle: { color: 0x6aa04a, r: 0.14, g: 6, geo: 'bottle', spin: true }, axe: { color: 0xa0a0aa, r: 0.17, g: 4, geo: 'axe', spin: true }, fire: { color: 0xff7a20, r: 0.45, g: 5 } };
+
+// ---- ground hazards, the pure half: who stands where and for how long. The pools of decals that draw them are in js/gfx/bossfx.js ----
+// Ice lanes (Ground Freeze): up to 4 strips for mv.lane.dur s. bossLaneAt(x, z) says whether a point is on one (main.js makes the player slide).
+// (`m` is the decal slot in upgrades; Reforged draws from gfx/bossfx.js's own list, so it stays null.)
+const BOSS_LANE = { n: 0, items: [0, 1, 2, 3].map(() => ({ t: 0, dur: 1, x: 0, z: 0, dx: 0, dz: -1, len: 1, w: 1, m: null })) };
+function bossLaneSet(e, mv) {
+  const L = BOSS_LANE.items; let it = null;
+  for (let i = 0; i < 4 && !it; i++) if (L[i].t <= 0) it = L[i];
+  if (!it) { it = L[0]; for (let i = 1; i < 4; i++) if (L[i].t < it.t) it = L[i]; }          // all four in use: replace the one about to melt
+  if (it.t <= 0) BOSS_LANE.n++;
+  it.t = it.dur = mv.lane.dur; it.x = e.x; it.z = e.z; it.dx = -Math.sin(e.yaw); it.dz = -Math.cos(e.yaw); it.len = mv.len; it.w = mv.width;
+  return it;
+}
+function bossLaneAt(x, z) {
+  if (!BOSS_LANE.n) return false;
+  const L = BOSS_LANE.items;
+  for (let i = 0; i < 4; i++) {
+    const l = L[i]; if (l.t <= 0) continue;
+    const rx = x - l.x, rz = z - l.z, along = rx * l.dx + rz * l.dz;
+    if (along >= 0 && along <= l.len && Math.abs(rx * l.dz - rz * l.dx) <= l.w / 2 + 0.1) return true;
+  }
+  return false;
+}
+function bossLanesUpdate(dt) {
+  if (!BOSS_LANE.n) return;
+  const L = BOSS_LANE.items;
+  for (let i = 0; i < 4; i++) { const l = L[i]; if (l.t > 0 && (l.t -= dt) <= 0) { l.t = 0; BOSS_LANE.n--; } }
+}
+function bossLanesClear() { const L = BOSS_LANE.items; for (let i = 0; i < 4; i++) L[i].t = 0; BOSS_LANE.n = 0; }
+// Ale puddles (Bottle Toss): up to 6 for mv.puddle.dur s; bossPuddleMul(x, z) is the speed multiplier you wade at (1 = dry).
+const BOSS_PUD_N = 6, BOSS_PUD = { n: 0, k: 0, items: Array.from({ length: BOSS_PUD_N }, () => ({ t: 0, dur: 1, x: 0, z: 0, r: 1, slow: 1, m: null })) };
+function bossPuddleSet(x, z, mv) {
+  const L = BOSS_PUD.items; let it = null;
+  for (let i = 0; i < BOSS_PUD_N && !it; i++) if (L[i].t <= 0) it = L[i];
+  if (!it) { it = L[0]; for (let i = 1; i < BOSS_PUD_N; i++) if (L[i].t < it.t) it = L[i]; }       // all in use: replace the one about to dry
+  if (it.t <= 0) BOSS_PUD.n++;
+  const P = mv.puddle; it.t = it.dur = P.dur; it.x = x; it.z = z; it.r = P.r; it.slow = P.slow; BOSS_PUD.k++;
+  return it;
+}
+function bossPuddleMul(x, z) {
+  if (!BOSS_PUD.n) return 1;
+  const L = BOSS_PUD.items; let k = 1;
+  for (let i = 0; i < BOSS_PUD_N; i++) { const p = L[i]; if (p.t > 0 && (x - p.x) * (x - p.x) + (z - p.z) * (z - p.z) <= (p.r + 0.1) * (p.r + 0.1) && p.slow < k) k = p.slow; }
+  return k;
+}
+function bossPuddlesUpdate(dt) {
+  if (!BOSS_PUD.n) return;
+  const L = BOSS_PUD.items;
+  for (let i = 0; i < BOSS_PUD_N; i++) { const p = L[i]; if (p.t > 0 && (p.t -= dt) <= 0) { p.t = 0; BOSS_PUD.n--; } }
+}
+function bossPuddlesClear() { const L = BOSS_PUD.items; for (let i = 0; i < BOSS_PUD_N; i++) L[i].t = 0; BOSS_PUD.n = 0; }
+
+// ---- glossary text from the defs ----
+function bossMoveText(mv) {
+  const wind = mv.wind > 0 ? `${mv.wind.toFixed(1)} s warning` : 'short warning';
+  const how = mv.ground ? 'a red mark on the floor; blocking still hurts, so dodge' + (mv.lane ? ', and the floor stays icy' : '') + (mv.selfStun ? ', and it stuns itself on a wall or pillar' : '') : mv.shape === 'projectile' ? 'blockable shots' + (mv.puddle ? ' that leave slowing puddles' : '') : mv.shape === 'summon' ? 'calls help' : mv.shape === 'blink' ? 'it vanishes and appears behind you, then strikes' : mv.parry === false ? 'block it, no parry' : 'parry it to stagger';
+  return `${mv.name || mv.id} (${wind}, ${how})`;
+}
+function bossCardLines(def, hp) {
+  return [
+    def.blurb ? `Boss of floor 5. ${hp} HP. ${def.blurb}` : `Boss of floor 5. ${hp} HP in heavy plate, and it hits much harder than a guard.`,
+    'Sleeps in the middle of the arena until you get close. Cannot be sneak-killed and is not staggered by normal hits.',
+    'Moves: ' + def.moves.filter(m => !m.chain).map(bossMoveText).join('; ') + '.',
+    'A parry still staggers it.',
+    'Drops an Epic piece of equipment (with a small chance of Legendary), more equipment and gold. The stairs stay sealed until it falls. The safe room behind it leads to the next stage.'];
+}

@@ -34,6 +34,15 @@ const PROJ_KINDS = {
   sleep: { len: 0.30, r: 0.13,  head: 0x8a9aff, shaft: 0x4a5ad8, fletch: 0xc0c8ff, glow: 0.8,  grav: 0 },
   bust:  { len: 0.30, r: 0.15,  head: 0xf4f4ee, shaft: 0xd8d8d0, fletch: 0xffffff, glow: 0.6,  grav: 0 },
   bottle: { len: 0.34, r: 0.07, head: 0x6aa04a, shaft: 0x4a7a3a, fletch: 0x6aa04a, glow: 0.1,  grav: 6 },
+  // What the enemies and bosses throw that has no spell of its own. `grav` here only picks the shape
+  // (0 = a glowing orb, else a shaft); the arc a shot really flies is set when it is fired (arms.js,
+  // spawnEnemyShot: BOSS_SHOT's g for a boss kind, 4 for an arrow, flat otherwise).
+  thorn: { len: 0.30, r: 0.12,  head: 0x4ac84a, shaft: 0x2a8a2a, fletch: 0x9aff9a, glow: 0.8,  grav: 0 },
+  curse: { len: 0.30, r: 0.13,  head: 0x9adaff, shaft: 0x4a8ac8, fletch: 0xdff4ff, glow: 0.8,  grav: 0 },
+  crow:  { len: 0.30, r: 0.16,  head: 0x221a1a, shaft: 0x3a2e34, fletch: 0x554444, glow: 0.2,  grav: 0 },
+  page:  { len: 0.30, r: 0.15,  head: 0xe8e0c0, shaft: 0xb8a878, fletch: 0xffffff, glow: 0.4,  grav: 0 },
+  shard: { len: 0.30, r: 0.14,  head: 0x9ad8ff, shaft: 0x4aa8e8, fletch: 0xdff4ff, glow: 0.7,  grav: 0 },
+  axe:   { len: 0.55, r: 0.04,  head: 0xa0a0aa, shaft: 0x6a4a2a, fletch: 0xa0a0aa, glow: 0,    grav: 4 },
   // A dropped bomb: never flies, only lies where it fell until it goes off.
   bomb:  { len: 0.30, r: 0.17,  head: 0x151515, shaft: 0xffa030, fletch: 0xffa030, glow: 0.6,  grav: 0 },
 };

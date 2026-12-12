@@ -15,6 +15,7 @@ const hazardAlly = () => allyRun && allyRun.recruited && allyRun.mode !== 'gone'
 // js/boss.js calls this by name for the Spore Lob.
 function spawnCloud(x, z, r, dur, daze, hitPlayer) {
   const fx = bossFxGet(); if (!fx) return;
+  if (coop.host && hitPlayer && !coop.mute) coop.send({ k: 'cl', fk: coopFloorKey(), x, z, r, dur, daze });   // co-op: the guest breathes it too
   fx.patch('spore', x, z, r, dur, { daze, hitPlayer, tick: 0 });
   fx.ping(x, z, r, 0xa88ae0, 0.5);
 }
@@ -83,6 +84,7 @@ function clearBombs() {
 function explodeAt(x, z, src) {
   const blast = d => BOMB.dmg * (1 - BOMB.falloff * d / BOMB.radius);      // full at the centre, (1 - falloff) of it at the edge
   const caught = o => { const d = Math.hypot(o.x - x, o.z - z); return d < BOMB.radius && hasLOS(floor, x, z, o.x, o.z) ? d : -1; };
+  if (coop.host && src) coop.blast(src, x, z);                             // co-op: a goblin blowing itself up reaches the guest too (dropped bombs run on both machines)
   if (bossFxGet()) bossFx.ping(x, z, BOMB.radius, 0xffb040, BOMB.fx);
   pending.push({ x, z, r: BOMB.noise, src: null });                        // the bang is heard far and wide
   Sfx.play('boom');
@@ -125,6 +127,7 @@ Enemy.summon = (boss, type) => {
     e.x = x; e.z = z; e.minion = boss;                     // no XP and no loot
     e.belief = { x: player.x, z: player.z }; e.set('alert');
     stage.scene.add(e.mesh); enemies.push(e); e.sync(0);
+    coopHook('summoned', e, boss);
     return true;
   }
   return false;

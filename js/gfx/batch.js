@@ -33,7 +33,13 @@ class Batch {
     this._nm = new THREE.Matrix3();
     this.curBone = 0;
     this.aoScale = 1;                 // callers can dim a whole sub-assembly
+    this.clear = 0;                   // aMat.a byte: 255 * (1 - opacity). Stored inverted so 0 (every other writer's default) is solid
+    this.held = false;                // a first-person model: no world-height darkening (the hand is not standing on the floor)
   }
+
+  // Opacity 0..1 for the primitives written next (1 = solid, the default). The surface shader screen-door dithers
+  // it, so there is no blending, no sorting and no extra program. Call alpha_(1) to go back to solid.
+  alpha_(a) { this.clear = Math.round((1 - Math.max(0, Math.min(1, a))) * 255); return this; }
 
   _grow(extra) {
     if (this.n + extra <= this.cap) return;
@@ -59,6 +65,8 @@ class Batch {
     this.m = next;
     return this;
   }
+  // Push an arbitrary matrix (a spike turned along a direction, say).
+  pushMat(mat) { const next = this.stack[this.stack.length - 1].clone().multiply(mat); this.stack.push(next); this.m = next; return this; }
   pop() { this.stack.pop(); this.m = this.stack[this.stack.length - 1]; return this; }
   bone_(i) { this.curBone = i; return this; }
 
@@ -76,7 +84,7 @@ class Batch {
     const t = hi > lo ? (y - lo) / (hi - lo) : 1;
     let ao = (0.42 + 0.58 * Math.min(1, t * 1.5))          // contact shadow
            * (0.60 + 0.40 * (n.y * 0.5 + 0.5))             // downfacing is darker
-           * (0.55 + 0.45 * Math.min(1, Math.max(0, wy) / 1.8));  // floor level is darker
+           * (this.held ? 1 : 0.55 + 0.45 * Math.min(1, Math.max(0, wy) / 1.8));  // floor level is darker
     ao = Math.max(0.05, Math.min(1, ao * this.aoScale));
 
     const i = this.n;
@@ -87,7 +95,7 @@ class Batch {
     this.mat[i * 4] = (st.rough * 255) | 0;
     this.mat[i * 4 + 1] = (Math.min(1, st.emis) * 255) | 0;
     this.mat[i * 4 + 2] = (st.base * 255) | 0;
-    this.mat[i * 4 + 3] = 0;
+    this.mat[i * 4 + 3] = this.clear;   // see-through share (0 = solid): the shader dithers it, see shaders.js
     for (let k = 0; k < 4; k++) {
       this.dtA[i * 4 + k] = (st.c[k] * 255) | 0;
       this.dtB[i * 4 + k] = (st.f[k] * 255) | 0;
@@ -295,6 +303,42 @@ class Batch {
       if (f) this._quad([...P(i, 1), ...P(i, f), ...P(i + 1, f), ...P(i + 1, 1)], [0, 1, 0], st, rgb, 0, 0);
       else { const c = up([0, 0, 0]), p1 = up(P(i + 1, 1)), p0 = up(P(i, 1)); this.idx.push(c, p1, p0); }
     }
+    return this.pop();
+  }
+
+  // The upper half of a sphere of radius R about the origin, facing INWARD (seen from its centre), `rings` x `segs` quads. colAt(f) gives the rgb of the
+  // ring at f = 0 (zenith) .. 1 (horizon). Used only for the sky (the bone it rides on carries tint alpha -1, which the surface shader draws unlit and unfogged).
+  dome(R, rings, segs, colAt, st) {
+    this._grow((rings + 1) * (segs + 1));
+    const base = this.n;
+    for (let i = 0; i <= rings; i++) {
+      const th = i / rings * Math.PI / 2, y = Math.cos(th) * R, rr = Math.sin(th) * R, c = colAt(i / rings);
+      for (let j = 0; j <= segs; j++) { const a = j / segs * Math.PI * 2, x = Math.cos(a) * rr, z = Math.sin(a) * rr; this._vert(x, y, z, -x / R, -y / R, -z / R, st, c, 0, R); }
+    }
+    for (let i = 0; i < rings; i++) for (let j = 0; j < segs; j++) {
+      const A = base + i * (segs + 1) + j, B = A + 1, D = A + segs + 1, C = D + 1;
+      this.idx.push(A, C, B, A, D, C);   // wound for a viewer inside
+    }
+    return this;
+  }
+
+  // A flat blade along +y: a bevelled hexagonal section (half width w, half thickness t) that narrows to `taper` at the shoulder (len - tip), then a point.
+  // Faces are flat-shaded and wound outward whatever order the section is listed in (each triangle is checked against where it should point).
+  blade(w, t, len, tip, taper, st, rgb, x = 0, y = 0, z = 0) {
+    this._grow(80);
+    this.push(x, y, z);
+    const sec = [[-1, 0], [-0.5, 1], [0.5, 1], [1, 0], [0.5, -1], [-0.5, -1]], y1 = len - tip, n = sec.length;
+    const ring = (yy, k) => sec.map(([a, b]) => [a * w * k, yy, b * t]), r0 = ring(0, 1), r1 = ring(y1, taper), apex = [0, len, 0];
+    const tri = (a, b, c, out) => {
+      let ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      if (nx * out[0] + ny * out[1] + nz * out[2] < 0) { const s = b; b = c; c = s; nx = -nx; ny = -ny; nz = -nz; }
+      const L = Math.hypot(nx, ny, nz) || 1;
+      this.idx.push(...[a, b, c].map(p => this._vert(p[0], p[1], p[2], nx / L, ny / L, nz / L, st, rgb, 0, len)));
+    };
+    const side = (p, q, r) => tri(p, q, r, [(p[0] + q[0] + r[0]) / 3, 0, (p[2] + q[2] + r[2]) / 3]);
+    for (let i = 0; i < n; i++) { const j = (i + 1) % n; side(r0[i], r0[j], r1[j]); side(r0[i], r1[j], r1[i]); side(r1[i], r1[j], apex); }
+    for (let i = 1; i < n - 1; i++) tri(r0[0], r0[i + 1], r0[i], [0, -1, 0]);
     return this.pop();
   }
 

@@ -110,10 +110,12 @@ const THEME_DECOR = {
     for (let i = 0; i < 3; i++) candle(Math.sin(i * 2.1) * 0.14, 1.42, Math.cos(i * 2.1) * 0.14, 0.2, 0.9);
   },
   icicles(b, d, { st, rng, top }) {
+    b.alpha_(0.75);   // upgrades: icicle opacity 0.75
     for (let i = 0; i < 7; i++) {
       const len = 0.4 + rng() * 0.9, r = 0.07 * (0.6 + rng() * 0.8);
       b.cyl(r, 0.002, len, 5, st.glass, rgb(0xcfeaff), (rng() - 0.5) * 2.4, top - len / 2, (rng() - 0.5) * 2.4);
     }
+    b.alpha_(1);
   },
   snowdrift(b, d, { st, rng }) {
     for (let i = 0; i < 3; i++)
@@ -124,13 +126,17 @@ const THEME_DECOR = {
     for (const x of [-0.55, 0.55]) b.box(0.1, 2.1, 0.1, st.iron, P.iron, x, 1.9, 0.03);
     for (const y of [2.9, 0.95]) b.box(1.2, 0.1, 0.1, st.iron, P.iron, 0, y, 0.03);
     b.box(0.06, 1.9, 0.08, st.iron, P.iron, 0, 1.9, 0.03);
+    // upgrades also draws a 0.08 light-shaft beam here. Skipped on purpose: at 0.08 the dither keeps about 1 pixel in 12, which reads as a column of dots, not light (see KNOWN-GAPS).
   },
   ice(b, d, { st, rng }) {
     for (let i = 0, n = 3 + (rng() < 0.4 ? 1 : 0); i < n; i++) {
       const sx = i < 3 ? 0.55 + rng() * 0.5 : 0.16 + rng() * 0.1, sz = sx * (0.55 + rng() * 0.5);
       const spread = i < 3 ? 1.3 : 2.2, x = (rng() - 0.5) * spread, z = (rng() - 0.5) * spread, yaw = rng() * 6.28;
+      b.alpha_(0.58);   // upgrades: shard 0.58, bright edge 0.8
       b.disc(sx, sz, st.glass, rgb(0xa0d4f2), x, 0.014 + i * 0.002, z, yaw, 11, 0.45, rng);
+      b.alpha_(0.8);
       b.box(sx * 1.2, 0.002, 0.014, glowSt(0.2), rgb(0xeaf8ff), x, 0.017 + i * 0.002, z, yaw);
+      b.alpha_(1);
     }
   },
 
@@ -164,7 +170,7 @@ const THEME_DECOR = {
       b.cyl(r, 0.002, len, 6, st.rock, rgb(0x5a5468), (rng() - 0.5) * 2.4, top - len / 2, (rng() - 0.5) * 2.4);
     }
   },
-  dark(b, d, { st, rng }) { b.disc(1.5, 1.5, st.cloth, rgb(0x030305), 0, 0.018, 0, 0, 20, 0.15, rng); },
+  dark(b, d, { st, rng }) { b.alpha_(0.5).disc(1.5, 1.5, st.cloth, rgb(0x030305), 0, 0.018, 0, 0, 20, 0.15, rng).alpha_(1); },   // upgrades: 0.5
 
   // ---- Clockwork Library ----
   ladder(b, d, { st }) {
@@ -280,8 +286,9 @@ const THEME_DECOR = {
     for (let p = 0, n = rng() < 0.55 ? 2 : 1; p < n; p++) {
       const sx = p ? 0.5 + rng() * 0.35 : 0.95 + rng() * 0.45, sz = sx * (0.6 + rng() * 0.4), yaw = rng() * 6.28;
       const x = (rng() - 0.5) * (p ? 1.8 : 0.5), z = (rng() - 0.5) * (p ? 1.8 : 0.5), y = 0.012 + p * 0.003;
-      b.disc(sx, sz, st.glass, rgb(0x16303f), x, y, z, yaw, 22, 0.28, rng);
-      b.disc(sx * 0.45, sz * 0.4, st.glass, rgb(0x3f6c84), x + (rng() - 0.5) * 0.2 * sx, y + 0.001, z, yaw, 14, 0.2, rng);
+      // upgrades stacks rim 0.55, body 0.6 and a pale middle 0.2; the dither keeps the same pixels for both discs, so the middle carries the stacked value
+      b.alpha_(0.6).disc(sx, sz, st.glass, rgb(0x16303f), x, y, z, yaw, 22, 0.28, rng);
+      b.alpha_(0.4).disc(sx * 0.45, sz * 0.4, st.glass, rgb(0x3f6c84), x + (rng() - 0.5) * 0.2 * sx, y + 0.001, z, yaw, 14, 0.2, rng).alpha_(1);
     }
   },
   keg(b, d, { st, P }) {
@@ -329,11 +336,11 @@ const THEME_DECOR = {
     for (let i = 0; i < 7; i++) b.box(0.05, 0.05, 0.05, glowSt(1), rgb(0xd8ff70), (rng() - 0.5) * 2.4, 0.5 + rng() * 1.6, (rng() - 0.5) * 2.4);
   },
   moon(b, d, { rng }) {
-    // a thin pale edge with a brighter heart, so the ground still reads inside the pool
-    b.disc(1.5, 1.5, glowSt(0.12), rgb(0xb4c8ff), 0, 0.016, 0, 0, 28, 0, null, 1.38);
-    b.disc(0.9, 0.9, glowSt(0.06), rgb(0x8094c8), 0, 0.017, 0, 0, 20, 0.25, rng);
+    // upgrades: two pale blue discs (r 1.5 and 0.9) at opacity 0.22 each; the inner one carries the stacked 0.4
+    b.alpha_(0.22).disc(1.5, 1.5, glowSt(0.12), rgb(0xb4c8ff), 0, 0.016, 0, 0, 28);
+    b.alpha_(0.4).disc(0.9, 0.9, glowSt(0.12), rgb(0xb4c8ff), 0, 0.017, 0, 0, 20, 0.25, rng).alpha_(1);
   },
-  shade(b, d, { st, rng }) { b.disc(1.5, 1.5, st.cloth, rgb(0x04080a), 0, 0.018, 0, 0, 20, 0.2, rng); },
+  shade(b, d, { st, rng }) { b.alpha_(0.5).disc(1.5, 1.5, st.cloth, rgb(0x04080a), 0, 0.018, 0, 0, 20, 0.2, rng).alpha_(1); },   // upgrades: 0.5
   glowcap(b, d, { st, rng }) {
     for (let i = 0; i < 5; i++) {
       const x = (rng() - 0.5) * 2, z = (rng() - 0.5) * 2, h = 0.25 + rng() * 0.35;
@@ -375,6 +382,61 @@ const THEME_DECOR = {
   },
 };
 
+// The rune circle's two mist rings (upgrades: r 12 to 22 at 0.35 m and r 5 to 14 at 0.9 m, violet 0.3 0.12 0.5 in the middle fading to nothing at both edges).
+// Upgrades blends them additively; here each ring is 8 concentric bands whose see-through share (Batch.alpha_) is a triangle across the ring, so the
+// screen-door dither fades the edges out; the whole mesh's opacity (uOpacity) is pulsed by js/game/mechanics.js (updateRunes). Drawn at the origin of `b`.
+const MIST_RINGS = [[12, 22, 0.35], [5, 14, 0.9]], MIST_BANDS = 8;
+function drawRuneMist(b) {
+  const st = glowSt(0.5), col = rgb(0x4d1f80);
+  for (const [r0, r1, y] of MIST_RINGS) for (let j = 0; j < MIST_BANDS; j++) {
+    const u = (j + 0.5) / MIST_BANDS;
+    b.alpha_(1 - Math.abs(2 * u - 1)).disc(r0 + (r1 - r0) * (j + 1) / MIST_BANDS, r0 + (r1 - r0) * (j + 1) / MIST_BANDS, st, col, 0, y, 0, 0, 72, 0, null, r0 + (r1 - r0) * j / MIST_BANDS);
+  }
+  b.alpha_(1);
+}
+
+// ---------------------------------------------------------------------------
+//  The open sky (theme.sky: 'night' = Orchard and the Final Chamber, 'day' = Jungle)
+// ---------------------------------------------------------------------------
+// Upgrades paints a 512 px canvas (gradient, haze, stars, moon or sun, leaf clumps) onto a 60 m hemisphere that follows the camera. Here the same sky is vertex colour on a
+// hemisphere of the same size (ring colours are the canvas gradient's stops) plus flat patches laid on it: stars, the moon and its glow, the sun and its glow, and leaf clumps
+// (upgrades' random blobs, same seeds of idea, not the same pixels). It is geometry on ONE bone of the floor's batch; that bone's tint alpha is -1 (the shader draws it unlit and
+// unfogged) and main.js moves the bone to the camera every frame. Glows are see-through by the dither. Thin cloud streaks and the moon's small crater are left out.
+const SKY_R = 60;
+function drawSky(b, kind, ceilHex) {
+  const st = surf('flat'), rng = makeRng(kind === 'day' ? 4021 : 1913), lerp = (p, q, t) => p.map((v, i) => v + (q[i] - v) * t);
+  const stops = kind === 'day' ? [[0, rgb(0x5f9a86)], [0.7, rgb(0xa9cf9a)], [1, rgb(0xe6e2a0)]]
+                               : [[0, rgb(ceilHex, 0.7)], [0.7, rgb(ceilHex, 1.5)], [1, rgb(ceilHex, 2.6)]];   // upgrades: shade(base, 0.7 / 1.5 / 2.6)
+  const colAt = f => { for (let i = 1; i < stops.length; i++) if (f <= stops[i][0]) return lerp(stops[i - 1][1], stops[i][1], (f - stops[i - 1][0]) / (stops[i][0] - stops[i - 1][0])).map(v => v | 0); return stops[stops.length - 1][1]; };
+  b.dome(SKY_R, 8, 24, colAt, st);
+  const up = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3(), n = new THREE.Vector3(), ax = new THREE.Vector3(), tg = new THREE.Vector3(), q = new THREE.Quaternion(), M = new THREE.Matrix4(), one = new THREE.Vector3(1, 1, 1);
+  // a flat disc laid on the dome facing its centre, at azimuth az and elevation el (radians), `dist` out (layers are set 2 m apart: the render target's depth buffer is 16 bit, about 1.3 m a step at 58 m); flat: its long axis along the horizon
+  const patch = (az, el, dist, rx, rz, col, seg, flat) => {
+    dir.set(Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az)); n.copy(dir).negate();
+    q.setFromUnitVectors(up, n);
+    let rot = 0;
+    if (flat) { ax.set(1, 0, 0).applyQuaternion(q); tg.set(-Math.sin(az), 0, Math.cos(az)); rot = Math.atan2(n.dot(new THREE.Vector3().crossVectors(ax, tg)), ax.dot(tg)); }
+    b.pushMat(M.compose(new THREE.Vector3().copy(dir).multiplyScalar(dist), q, one));
+    b.disc(rx * dist / SKY_R, rz * dist / SKY_R, st, col, 0, 0, 0, rot, seg);   // (sizes are given as at the dome; a patch nearer in keeps its angular size)
+    b.pop();
+  };
+  if (kind === 'day') {
+    for (let i = 0; i < 100; i++) {                                       // leaf clumps, thickest at the horizon (upgrades: 150 blobs at y = S * rng^0.6)
+      const f = Math.pow(rng(), 0.6), g = 14 + (rng() * 20 | 0), gr = 46 + (rng() * 36 | 0), bl = 14 + (rng() * 16 | 0);
+      patch(rng() * Math.PI * 2, (1 - f) * Math.PI / 2, 50 - (i % 5) * 2, 3 + rng() * 9, 0.8 + rng() * 2.2, [g, gr, bl], 8, true);
+    }
+    const sunAz = 0.3 * Math.PI * 2, sunEl = (1 - 0.4) * Math.PI / 2;      // the warm sun glow at u 0.3, v 0.4 of upgrades' canvas
+    b.alpha_(0.12); patch(sunAz, sunEl, 58, 17, 17, rgb(0xffe69a), 20); b.alpha_(0.3); patch(sunAz, sunEl, 56, 9, 9, rgb(0xffeeb0), 20); b.alpha_(0.6); patch(sunAz, sunEl, 54, 4.5, 4.5, rgb(0xfff2b8), 16); b.alpha_(1); patch(sunAz, sunEl, 52, 2.4, 2.4, rgb(0xfff8c8), 16);
+  } else {
+    for (let i = 0; i < 260; i++) {                                        // stars (upgrades: 260 at 0.35-1 brightness in the upper 85 %)
+      const k = 0.35 + rng() * 0.65, s = 0.09 * (1 + (rng() < 0.15 ? 1 : 0));
+      patch(rng() * Math.PI * 2, (1 - rng() * 0.85) * Math.PI / 2, 58, s, s, rgb(0xe6ecff, k), 4);
+    }
+    const mAz = 0.3 * Math.PI * 2, mEl = (1 - 0.42) * Math.PI / 2;         // the pale moon and its glow at u 0.3, v 0.42
+    b.alpha_(0.15); patch(mAz, mEl, 56, 7, 7, rgb(0xd2e1ff), 20); b.alpha_(0.35); patch(mAz, mEl, 54, 4, 4, rgb(0xdce8ff), 20); b.alpha_(1); patch(mAz, mEl, 52, 2, 2, rgb(0xeef3ff), 20);
+  }
+}
+
 // ---------------------------------------------------------------------------
 //  Doors
 // ---------------------------------------------------------------------------
@@ -410,12 +472,14 @@ const DOOR_STYLES = {
     pose: t => poseM(0, -t * (WALL_H + 0.2)),
     build(b, { st, rng, dh }) {
       const frame = rgb(0x3a4a60);
-      b.box(2.8, dh, 0.3, st.glass, rgb(0x6fb0d4), 0, dh / 2, 0);
+      b.alpha_(0.55).box(2.8, dh, 0.3, st.glass, rgb(0x6fb0d4), 0, dh / 2, 0).alpha_(1);   // upgrades: the slab is 0.55, so the room behind shows as a blue haze
       for (const y of [0.1, dh - 0.1]) b.box(3.0, 0.2, 0.4, st.metal, frame, 0, y, 0);
       for (const x of [-1.4, 1.4]) b.box(0.2, dh, 0.4, st.metal, frame, x, dh / 2, 0);
       for (let i = 0; i < 6; i++) b.box(0.03, 0.4 + rng() * 0.9, 0.34, glowSt(0.5), rgb(0xf0faff), (rng() - 0.5) * 2.4, 0.6 + rng() * (dh - 1.4), 0, 0, (rng() - 0.5) * 1.2);
       b.ell(0.4, 0.4, 0.1, st.flameWarm, rgb(0x7ad8ff), 0, 1.4, 0.2);
+      b.alpha_(0.55);
       for (const x of [-0.6, -0.2, 0.3, 0.7]) { const len = 0.4 * (0.7 + rng() * 0.8); b.cyl(0.07, 0.002, len, 5, st.glass, rgb(0xcfeaff), x, dh - 0.2 - len / 2, 0.24); }
+      b.alpha_(1);
     },
   },
   spore: {

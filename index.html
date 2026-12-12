@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -46,6 +46,12 @@
   /* ---- stealth meter: the single most useful thing the old build lacked ---- */
   #stealth { top: 50%; left: 50%; transform: translate(-50%, 46px); width: 120px; text-align: center;
              opacity: 0; transition: opacity .25s; }
+  /* noise symbol (W11): 0 to 3 arcs from how far your sound carries; always on */
+  #noise { top: 50%; left: 50%; transform: translate(-50%, 30px); width: 24px; height: 16px; color: #888; }
+  #noise .d, #noise .a { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; opacity: .2; }
+  #noise .d { fill: currentColor; stroke: none; }
+  #noise[data-l="1"] { color: #e8d878; } #noise[data-l="2"] { color: #f0a030; } #noise[data-l="3"] { color: #ff5a3a; }
+  #noise[data-l="1"] .d, #noise[data-l="1"] .a1, #noise[data-l="2"] .d, #noise[data-l="2"] .a1, #noise[data-l="2"] .a2, #noise[data-l="3"] .d, #noise[data-l="3"] .a { opacity: 1; }
   #stealth .bar { height: 3px; background: #0008; border-radius: 2px; overflow: hidden; }
   #stealth .bar i { display: block; height: 100%; width: 0; background: var(--gold); transition: width .1s linear; }
   #stealth .txt { font-size: 10px; letter-spacing: .14em; margin-top: 4px; opacity: .8; text-transform: uppercase; }
@@ -67,6 +73,7 @@
   #line { margin-top: 8px; font-size: 11.5px; opacity: .72; letter-spacing: .02em; }
   #line b { font-weight: 600; }
   #food { width: 180px; height: 3px; margin-top: -1px; } #foodFill { background: #d9a441; }
+  #xp { width: 200px; height: 3px; margin-top: -2px; } #xpFill { background: #9ad4ff; }
   #xpgain { top: 55%; left: 0; right: 0; text-align: center; font-size: 15px; font-weight: 700; opacity: 0;
             transition: opacity .3s; text-shadow: 0 0 5px #000; }
 
@@ -102,8 +109,9 @@
   /* ---- boss ---- */
   #boss { top: 22px; left: 50%; transform: translateX(-50%); width: 420px; text-align: center; display: none; }
   #boss .nm { font-size: 13px; letter-spacing: .22em; text-transform: uppercase; opacity: .9; margin-bottom: 5px; }
-  #bossBar { height: 6px; background: #00000099; border-radius: 3px; overflow: hidden; box-shadow: inset 0 0 0 1px #ffffff2a; }
+  #bossBar { position: relative; height: 6px; background: #00000099; border-radius: 3px; overflow: hidden; box-shadow: inset 0 0 0 1px #ffffff2a; }
   #bossFill { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, #7d1d16, #c9382c); }
+  .bnotch { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fffa; }   /* one per boss phase */
 
   #alarm { top: 0; left: 0; right: 0; height: 3px; background: var(--bad); opacity: 0; transition: opacity .4s; }
 
@@ -171,6 +179,15 @@
           font-size: 12px; margin: 14px auto 4px; max-width: 420px; }
   .keys div { display: flex; justify-content: space-between; opacity: .8; }
   .keys b { font-weight: 600; opacity: .55; }
+  /* co-op lobby */
+  #coopWin { max-width: 620px; }
+  #coop .netnote { background: #ffffff0a; border-radius: 6px; padding: 10px 14px; margin-bottom: 14px; font-size: 12px; line-height: 1.5; box-shadow: inset 0 0 0 1px #e8c86044; }
+  #coop .netnote ul { margin: 6px 0 8px; padding-left: 18px; }
+  #coop .netnote code { color: var(--gold); }
+  #coop textarea { width: 100%; font: 11px ui-monospace, monospace; background: #0008; color: var(--paper); border: 1px solid #ffffff22; border-radius: 4px; margin-bottom: 6px; }
+  #coop input[type=text], #coop input:not([type]) { background: #0008; color: var(--paper); border: 1px solid #ffffff33; border-radius: 4px; padding: 5px 8px; font: inherit; }
+  #coop textarea, #coop input { user-select: text; -webkit-user-select: text; }
+  #coop button:disabled { opacity: .35; cursor: not-allowed; }
   .tag { display: inline-block; font-size: 10px; letter-spacing: .14em; text-transform: uppercase;
          background: #ffffff14; border-radius: 3px; padding: 2px 8px; margin-bottom: 12px; opacity: .7; }
 </style>
@@ -193,6 +210,8 @@
 
 <div class="hud" id="stealth"><div class="bar"><i id="stealthFill"></i></div><div class="txt" id="stealthTxt">hidden</div></div>
 
+<svg class="hud" id="noise" data-l="0" viewBox="0 0 24 16"><title>Noise: enemies can hear you</title><circle class="d" cx="5" cy="8" r="2.2"/><path class="a a1" d="M9 5.5Q11 8 9 10.5"/><path class="a a2" d="M13 3.5Q16.5 8 13 12.5"/><path class="a a3" d="M17 1.5Q22 8 17 14.5"/></svg>
+
 <div class="hud" id="boss"><div class="nm" id="bossName">Cave Warlord</div><div id="bossBar"><i id="bossFill"></i></div></div>
 <div class="hud" id="alarm"></div>
 <div class="hud" id="dev">DEV — 5× speed · god · N next floor · M reveal</div>
@@ -210,6 +229,7 @@
   <div class="meter" id="hp"><i id="hpFill"></i></div>
   <div class="meter" id="stam"><i id="stamFill"></i></div>
   <div class="meter" id="food" title="Food"><i id="foodFill"></i></div>
+  <div class="meter" id="xp" title="Experience"><i id="xpFill"></i></div>
   <div id="slots"></div>
   <div id="line"></div>
 </div>
@@ -219,18 +239,62 @@
 <div class="panel on" id="start"><div class="win" id="startWin">
   <div class="tag">Reforged build</div>
   <h1>HoneyHan</h1>
-  <p class="lede">A first-person stealth crawl. Four floors, then whatever is sleeping on the fifth.<br>
+  <p class="lede">A first-person stealth crawl. Four stages of five floors, then a final arena for whatever is sleeping below.<br>
      Guards talk to each other, notice bodies, and look where you are not.<br>
      Stay out of the light.</p>
+  <ul style="text-align:left;display:inline-block;margin:6px 0;padding-left:20px;line-height:1.5;font-size:13px">
+    <li>One floor from 1 to 4 has a goblin merchant: spend your gold there.</li>
+    <li>Bows and shields drop as loot. Hold attack to draw a bow, release to fire.</li>
+    <li>Grab potions from potion shelves.</li>
+    <li>Equipment can be found in armories and loot.</li>
+    <li>Monsters have a chance to drop loot: it lies glowing on the floor, walk over it to pick it up. Bodies vanish after 30 seconds.</li>
+  </ul>
+  <p>Find the stairs on each floor. Four floors, then the boss arena on floor 5.</p>
   <div class="keys" id="startKeys"></div>
   <p><button class="primary" id="btnPlay">Descend</button>
      <button id="btnOptions">Settings</button>
-     <button id="btnCodex">Codex</button></p>
+     <button id="btnCodex">Codex</button>
+     <button id="btnCoop" title="Play with one friend online (asks before it contacts anything)">Co-op</button></p>
   <p class="hint">Esc pauses · Tab opens the pack · hold Q to lean round a corner</p>
 </div></div>
 
 <div class="panel" id="pause"></div>
 <div class="panel" id="inv"></div>
+
+<!-- Co-op lobby (js/ui/screens.js coopMenu). The first block says what the network is used for BEFORE anything connects: nothing is contacted until the box is ticked and a button pressed. -->
+<div class="panel" id="coop"><div class="win" id="coopWin">
+  <h1>Co-op</h1>
+  <h2>Two players, one run, friendly fire on</h2>
+  <div class="body" id="coopBody">
+    <div class="netnote" id="coopNet">
+      <b>What this contacts, and why</b>
+      <ul>
+        <li><b>Room code:</b> your browser opens a connection to the free public PeerJS server, <code>wss://0.peerjs.com</code>, only to find your friend. It carries the room code and your connection details, <b>including your IP address</b>, and nothing from the game. In room-code mode your friend's browser also receives your IP address, because the two browsers connect directly.</li>
+        <li><b>Both ways:</b> your browser asks Google's public STUN server, <code>stun.l.google.com</code>, what your public address is, so the two of you can connect directly. Players on very strict networks may not be able to connect (there is no relay).</li>
+        <li><b>Gameplay data goes directly between the two of you</b> (peer to peer, WebRTC). No game server sees it.</li>
+        <li><b>Manual codes</b> do not use the PeerJS server: you swap two long codes yourselves (they also contain your IP address). The STUN request is still made.</li>
+        <li>Share a room code or a manual code only with someone you trust. Solo play never touches the network. Nothing is contacted until you tick the box below and press a button.</li>
+      </ul>
+      <label><input type="checkbox" id="coopOk"> I understand, allow Co-op to connect to the services above.</label>
+    </div>
+    <div data-p="pick">
+      <p><button data-a="host" disabled>Host a game (room code)</button></p>
+      <p><input data-r="roomIn" maxlength="12" placeholder="Room code" autocomplete="off" spellcheck="false" style="width:9em;text-transform:uppercase"> <button data-a="join" disabled>Join</button></p>
+      <details><summary class="dim" style="cursor:pointer">Manual codes (no PeerJS server)</summary>
+        <p class="dim">You swap two long codes yourselves, for example in a chat.</p>
+        <button data-a="mhost" disabled>Host with manual codes</button> <button data-a="mjoin" disabled>Join with manual codes</button></details>
+    </div>
+    <div data-p="room" style="display:none"><p>Tell your friend this room code. The game connects by itself.</p>
+      <input data-r="code" readonly size="7" style="font:bold 28px ui-monospace,monospace;letter-spacing:4px"> <button data-a="copyCode">Copy</button></div>
+    <div data-p="lobby" style="display:none"><p data-r="lobby"></p><button class="primary" data-a="start" disabled>Start the run</button></div>
+    <div data-p="mhost" style="display:none"><p>1. Send this invite code to your friend:</p><textarea data-r="invite" readonly rows="3"></textarea><button data-a="copyInvite">Copy</button>
+      <p>2. Paste the answer code they send back, then connect:</p><textarea data-r="answerIn" rows="3"></textarea><button data-a="connect">Connect</button></div>
+    <div data-p="mjoin" style="display:none"><p>1. Paste the invite code from the host:</p><textarea data-r="inviteIn" rows="3"></textarea><button data-a="answer">Create answer code</button>
+      <p>2. Send this answer code back to the host:</p><textarea data-r="answer" readonly rows="3"></textarea><button data-a="copyAnswer">Copy</button></div>
+    <p class="note" data-r="status"></p>
+  </div>
+  <div class="foot"><span class="dim">A run can only be joined before it starts.</span><button data-a="close">Close</button></div>
+</div></div>
 
 <!-- Load-time error trap. Classic scripts fail silently one by one: a throw in
      an early file leaves every later global undefined with nothing on screen to
@@ -261,6 +325,7 @@ window.addEventListener('error', function (e) {
   <script src="js/core/bossdefs.js"></script>
   <script src="js/core/quests.js"></script>
   <script src="js/core/player.js"></script>
+  <script src="js/core/perf.js"></script>
 
   <!-- The renderer: two shader programs, two textures, one batched mesh. -->
   <script src="js/gfx/shaders.js"></script>
@@ -270,6 +335,7 @@ window.addEventListener('error', function (e) {
   <script src="js/gfx/stage.js"></script>
   <script src="js/gfx/projectiles.js"></script>
   <script src="js/gfx/bossfx.js"></script>
+  <script src="js/gfx/assistfx.js"></script>
 
   <!-- Model recipes: what a chest, a goblin and a dragon are made of. -->
   <script src="js/model/props.js"></script>
@@ -294,6 +360,11 @@ window.addEventListener('error', function (e) {
   <script src="js/game/interact.js"></script>
   <script src="js/game/arms.js"></script>
   <script src="js/game/hazards.js"></script>
+  <script src="js/game/drops.js"></script>
+  <script src="js/game/mechanics.js"></script>
+  <script src="js/game/assist.js"></script>
+  <script src="js/game/testhooks.js"></script>
+  <script src="js/ui/tune.js"></script>
   <script src="js/main.js"></script>
 </body>
 </html>

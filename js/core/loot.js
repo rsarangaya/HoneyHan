@@ -1,4 +1,4 @@
-﻿// Items, tiers, loot tables, and the player's inventory.
+// Items, tiers, loot tables, and the player's inventory.
 // Pickups go to the backpack only. Quickslots, equipping and dropping are the player's choice.
 const QUIVER_MAX = 25;
 const SWAP_TIME = 0.5;
@@ -187,7 +187,7 @@ function itemKeys(it) {
   if (!it || !it.type) return [];
   switch (it.type) {
     case 'weapon': return ['weapon:' + it.base, 'tier:' + it.tier];
-    case 'armor':  return [`armor:${it.slot}:${it.cls}`, 'tier:' + it.tier];
+    case 'armor':  return [`armor:${it.slot}:${it.cls}`, 'tier:' + it.tier, ...(it.unique ? ['item:' + it.unique] : [])];   // a one-of-a-kind piece (AK's Dumbass) also opens its own card, as upgrades does
     case 'potion': return ['potion:' + it.kind];
     case 'food':   return ['food:' + it.kind];
     case 'wand':   return ['wand:' + it.kind];

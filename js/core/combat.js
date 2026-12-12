@@ -90,6 +90,27 @@ const WSTATS = {
 let STAMINA_MAX = 100;   // 100 + Endurance x TUNE.lvEndStam: main.js sets it when a point is spent (never per frame)
 
 // Which part of an enemy the crosshair ray crosses at this distance. null = over or under it.
+// ---- Enemy and boss scaling (pure; the numbers are upgrades' js/enemy.js, copied exactly) -------------------------------------------
+// floorNum counts within the stage (1..5), stage is 1..5. A guard scales by floor and by stage; a boss ignores the floor and scales by its def and stage
+// (stage 5 is the final arena: e.final replaces the stage term with finalBossHp / finalBossDmg).
+const stageIdx = s => Math.max(0, (typeof s === 'number' ? s : 1) - 1);
+const floorIdx = n => Math.max(0, (typeof n === 'number' ? n : 1) - 1);
+function enemyMaxHp(boss, T, def, floorNum, stage, final) {
+  return boss ? TUNE.bossHp * def.hpMul * (final ? TUNE.finalBossHp : 1 + TUNE.stageBossHp * stageIdx(stage))
+    : TUNE.enemyHp * T.hpMul * (1 + TUNE.floorHpScale * floorIdx(floorNum)) * (1 + TUNE.stageHpScale * stageIdx(stage));
+}
+const enemyDmgScale = (boss, floorNum, stage) => (1 + TUNE.floorDmgScale * (boss ? 0 : floorIdx(floorNum))) * (1 + TUNE.stageDmgScale * stageIdx(stage));
+const enemyBossDmg = (stage, final) => final ? TUNE.finalBossDmg : 1 + TUNE.stageBossDmg * stageIdx(stage);
+// The damage multiplier an attack of this enemy is built on (before enemyDmg, hit zone and the move's own dmg).
+function enemyDmgMul(boss, T, def, floorNum, stage, final) {
+  return boss ? TUNE.bossDmgMul * enemyBossDmg(stage, final) * (def ? def.dmgMul : 1) : T.dmgMul * enemyDmgScale(false, floorNum, stage);
+}
+const enemyChase = (boss, T, def, bsSpd) => boss ? TUNE.bossSpeed * (def ? def.speedMul * bsSpd : 1) : TUNE.chaseSpeed * T.speed;
+const enemyReachOf = (boss, T) => TUNE.enemyReach * (boss ? TUNE.bossReachMul : T.reach);
+// The plain swing's wind-up (a boss move states its own: mv.wind x bs.windMul).
+const enemyWindBase = (boss, T, atkSpd) => TUNE.windup / Math.sqrt(atkSpd) * (boss ? TUNE.bossWindMul : T.windMul);
+const enemyAtkSpdOf = spdRoll => TUNE.enemyAtkSpd * spdRoll;
+
 function aimZone(eyeY, pitch, dist, scale = 1) {
   const y = (eyeY + Math.tan(pitch) * dist) / scale;      // a big target (the boss) has its zones stretched
   if (y > 2.05 || y < -0.1) return null;
@@ -139,4 +160,54 @@ function findMeleeTarget(player, eyeY, enemies, floor, reach) {
   }
   if (best) return { e: best, zone: bestZ, dist: bestD };
   return near ? { e: near, zone: null, dist: nearD } : null;
+}
+
+// ---- Ian's Hog "floppy mode" (upgrades js/combat.js, same numbers): when the spear is limp its five joints are a soft chain of damped springs, driven by how
+// the player moves, turns and walks. Pure: the first-person model (world.js buildViewModel) turns the angles into bone matrices (main.js updateViewmodel).
+// k stiffness, damp damping, couple how much a joint's swing whips the next one, bend the resting droop of each joint (gravity), turn / strafe / fwd / up / pitch how hard yaw,
+// sideways, forward, vertical and pitch accelerations push, bob the footstep sway (grows with speed), idle the resting wobble. Angles in radians.
+const LIMP_PHYS = { k: 46, damp: 3.4, couple: 0.55, bend: -0.42, turn: 0.55, strafe: 0.45, fwd: 0.25, up: 0.5, pitch: 0.25, bob: 4.5, idle: 1.6, maxAng: 1.1, maxDrive: 200, maxDt: 1 / 30, step: 1 / 120 };
+const LIMP_N = 5;
+const LIMP = { ax: new Float32Array(LIMP_N), wx: new Float32Array(LIMP_N), az: new Float32Array(LIMP_N), wz: new Float32Array(LIMP_N), t: 0, phase: 0, have: false, yaw: 0, pitch: 0, y: 0, fy: 0, vf: 0, vr: 0, vy: 0, dX: 0, dZ: 0 };
+function limpReset() {
+  for (let i = 0; i < LIMP_N; i++) { LIMP.ax[i] = LIMP_PHYS.bend; LIMP.wx[i] = LIMP.az[i] = LIMP.wz[i] = 0; }
+  LIMP.have = false; LIMP.fy = LIMP.vf = LIMP.vr = LIMP.vy = 0;
+}
+const _clampD = v => v > LIMP_PHYS.maxDrive ? LIMP_PHYS.maxDrive : v < -LIMP_PHYS.maxDrive ? -LIMP_PHYS.maxDrive : v;
+// Advance the chain by dt seconds given the camera's yaw / pitch / height and the player's world velocity. No allocation; stable at any dt (clamped, fixed substeps).
+function limpStep(dt, yaw, pitch, vx, vz, y) {
+  const P = LIMP_PHYS, L = LIMP;
+  if (!(dt > 0) || !isFinite(yaw + pitch + vx + vz + y)) return;   // (a bad input must never poison the chain state)
+  const big = dt > 0.1 || !L.have;                                                           // a pause, a first frame or a debug jump: no fake rates from it
+  dt = Math.min(dt, P.maxDt);
+  const vf = -vx * Math.sin(yaw) - vz * Math.cos(yaw), rr = vx * Math.cos(yaw) - vz * Math.sin(yaw), speed = Math.hypot(vx, vz);   // forward and rightward speed (forward = (-sin yaw, -cos yaw), right = (cos yaw, -sin yaw))
+  let dX = 0, dZ = 0;
+  if (!big) {
+    const a = Math.min(1, dt / 0.035), yawRate = (yaw - L.yaw) / dt;
+    const fy = L.fy + (yawRate - L.fy) * a, yawAcc = (fy - L.fy) / dt;                        // smoothed turn rate and its change
+    const af = (vf - L.vf) / dt, ar = (rr - L.vr) / dt, ay = ((y - L.y) / dt - L.vy) / dt;
+    dZ += -P.turn * yawAcc + P.strafe * ar; dX += P.fwd * af - P.up * ay - P.pitch * (pitch - L.pitch) / dt * 4;   // (pitch: look up and it trails below, a rate rather than a rate of rate, scaled)
+    L.fy = fy; L.vy = (y - L.y) / dt;
+  }
+  L.vf = vf; L.vr = rr; L.yaw = yaw; L.pitch = pitch; L.y = y; L.have = true;
+  const s = Math.min(1.3, speed / 5);
+  L.phase += dt * (7 + 6 * s); L.t += dt;
+  dX += P.bob * s * Math.sin(L.phase) + P.idle * Math.sin(L.t * 4.4);
+  dZ += P.bob * s * 0.6 * Math.cos(L.phase * 0.5) + P.idle * 0.7 * Math.sin(L.t * 3.1 + 1);
+  dX = _clampD(dX); dZ = _clampD(dZ);
+  let left = dt;
+  while (left > 1e-6) {
+    const h = Math.min(left, P.step); left -= h;
+    let accX = dX, accZ = dZ;                                                                // the first joint feels the hand's motion, the rest what the joint before them does
+    for (let i = 0; i < LIMP_N; i++) {
+      const g = 1 + 0.2 * i;
+      let ax = -P.k * (L.ax[i] - P.bend) - P.damp * L.wx[i] + accX * g, az = -P.k * L.az[i] - P.damp * L.wz[i] + accZ * g;
+      L.wx[i] += ax * h; L.wz[i] += az * h;                                                  // semi-implicit Euler: velocity first
+      L.ax[i] += L.wx[i] * h; L.az[i] += L.wz[i] * h;
+      const ex = L.ax[i] - P.bend, M = P.maxAng;
+      if (ex > M) { L.ax[i] = P.bend + M; if (L.wx[i] > 0) L.wx[i] = 0; } else if (ex < -M) { L.ax[i] = P.bend - M; if (L.wx[i] < 0) L.wx[i] = 0; }
+      if (L.az[i] > M) { L.az[i] = M; if (L.wz[i] > 0) L.wz[i] = 0; } else if (L.az[i] < -M) { L.az[i] = -M; if (L.wz[i] < 0) L.wz[i] = 0; }
+      accX = -P.couple * ax; accZ = -P.couple * az;                                          // the next joint is dragged against this one's acceleration
+    }
+  }
 }

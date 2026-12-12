@@ -118,12 +118,14 @@ all features are ported properly" and are **settled** — revisit only with a re
 
 From PORT-PLAN.md §5. These are real bugs in `upgrades`:
 
-1. Guest `'hit'` packet has **no rate limit or visibility check** — a guest can clear a floor.
-2. Item **dup vector** via the `'sr'` left-behind list.
-3. Container search **deadlocks permanently** on a lost `sg`/`sr` packet.
-4. `hello` sends a `v:1` version field that nothing reads.
-5. Boss and ally packets lack the `& 65535` staleness guard.
-6. A lost `go` packet desyncs by a whole floor.
+Items 1-6 are DONE (C4, 2026-12-11; test names in STATUS.md "Co-op protocol defects, C4+C5"):
+
+1. ~~Guest `'hit'` packet has **no rate limit or visibility check** — a guest can clear a floor.~~ Done: per-second damage budget, hit-rate bucket, range and line-of-sight checks.
+2. ~~Item **dup vector** via the `'sr'` left-behind list.~~ Done: grant token, indices checked against what the host handed out.
+3. ~~Container search **deadlocks permanently** on a lost `sg`/`sr` packet.~~ Done: lost `sg` re-sent, expiry timeout, release on disconnect.
+4. ~~`hello` sends a `v:1` version field that nothing reads.~~ Done: `Net.PROTO` and the floor fingerprint, checked on both sides.
+5. ~~Boss and ally packets lack the `& 65535` staleness guard.~~ Done (`Net.stale`; the ally packet gained a seq).
+6. ~~A lost `go` packet desyncs by a whole floor.~~ Done: `go` is acknowledged (`ga`), resent, resynced (`rs`) and stops co-op with a message on timeout.
 7. Baked light ignores doors opened later.
 8. Circular `loot.js ↔ quests.js` dependency.
 

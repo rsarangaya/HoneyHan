@@ -269,6 +269,16 @@ function spreadEnemies(f, seed, floorNum) {
   return f;
 }
 
+// Every spawn pass on a freshly generated floor, in one place, so main.js and the tests run the same sequence. `extra(f)` is the game-side
+// pass (questSpawn lives in js/game/quests.js). The last step re-stamps the gids: the passes above add rats, wolves, books and quest enemies
+// after the generator stamped its own, and every one of them must carry an id that is identical on two machines (see stampIds in core/gen.js).
+function populateFloor(f, seed, floorNum, themeName, extra) {
+  assignEnemyTypes(f, seed, floorNum, themeName);
+  spreadEnemies(f, seed, floorNum);
+  if (extra) extra(f);
+  return stampIds(f);
+}
+
 // After the floor's enemies are built: point each wolf at its handler.
 function linkHandlers(list) {
   list.forEach(e => { if (e.spec.handler !== undefined) e.handlerRef = list[e.spec.handler] || null; });

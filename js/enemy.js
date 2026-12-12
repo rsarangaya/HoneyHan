@@ -1,4 +1,4 @@
-﻿// ============================================================================
+// ============================================================================
 //  GUARDS
 // ----------------------------------------------------------------------------
 //  The old guard saw you, ran at you in a straight line, and swung. Every
@@ -21,7 +21,7 @@ const VIS_RANGE = 11;
 const SHOUT_R = TUNE.callRadius;
 const CLASH_R = 5;
 const HEAR_THROUGH_WALLS = 0.5;
-const SPEED = { patrol: 1.55, investigate: 2.5, search: 2.9, circle: 3.4 };
+const SPEED = { get patrol() { return TUNE.patrolSpeed; }, investigate: 2.5, search: 2.9, circle: 3.4 };
 const STRIKE_T = 0.07;
 const PERIPHERAL = 2.6;          // you cannot sneak up on someone's elbow
 const easeInOut = t => t * t * (3 - 2 * t);
@@ -57,6 +57,17 @@ function hasLOS(floor, x0, z0, x1, z1) {
   return true;
 }
 
+// Can a body walk the straight line without crossing a furniture tile or the stairwell? (sight only cares about walls; walking cares about these too,
+// or the string-pulling below would cut a path straight through a blocked tile.)
+function walkClear(floor, x0, z0, x1, z1) {
+  const d = Math.hypot(x1 - x0, z1 - z0), n = Math.ceil(d / 0.4), st = floor.stairs, up = floor.up;
+  for (let i = 1; i < n; i++) {
+    const t = i / n, tx = Math.floor((x0 + (x1 - x0) * t) / TILE), ty = Math.floor((z0 + (z1 - z0) * t) / TILE);
+    if (floor.blocked[ty * floor.w + tx] === 1 || (tx === st.x && ty === st.y) || (up && tx === up.x && ty === up.y)) return false;
+  }
+  return true;
+}
+
 // The four orthogonal steps. Diagonals are deliberately absent: a diagonal
 // step between two walls would let a guard slip through a corner it could not
 // physically fit through, and the string-pulling below recovers the diagonal
@@ -66,8 +77,8 @@ const DIR4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 // BFS over tiles, then string-pulled: consecutive waypoints that can see each
 // other collapse, so guards cut corners smoothly instead of walking the grid.
 function findPath(floor, sx, sy, tx, ty) {
-  const { w, h } = floor, st = floor.stairs;
-  const blocked = (x, y) => wallAt(floor, x, y) || (x === st.x && y === st.y) || floor.blocked[y * w + x] === 1;
+  const { w, h } = floor, st = floor.stairs, up = floor.up;
+  const blocked = (x, y) => wallAt(floor, x, y) || (x === st.x && y === st.y) || (up && x === up.x && y === up.y) || floor.blocked[y * w + x] === 1;   // (the stairwell and the stairs up are off limits)
   if (blocked(tx, ty)) {
     const side = DIR4.find(([dx, dy]) => !blocked(tx + dx, ty + dy));
     if (!side) return [];
@@ -99,7 +110,8 @@ function findPath(floor, sx, sy, tx, ty) {
   let cur = { x: sx, y: sy };
   for (let i = 0; i < raw.length; i++) {
     const look = raw[Math.min(raw.length - 1, i + 1)];
-    const clear = hasLOS(floor, (cur.x + 0.5) * TILE, (cur.y + 0.5) * TILE, (look.x + 0.5) * TILE, (look.y + 0.5) * TILE);
+    const clear = hasLOS(floor, (cur.x + 0.5) * TILE, (cur.y + 0.5) * TILE, (look.x + 0.5) * TILE, (look.y + 0.5) * TILE)
+      && walkClear(floor, (cur.x + 0.5) * TILE, (cur.y + 0.5) * TILE, (look.x + 0.5) * TILE, (look.y + 0.5) * TILE);
     if (!clear) { out.push(raw[i]); cur = raw[i]; }
   }
   out.push(raw[raw.length - 1]);
@@ -135,14 +147,24 @@ class Squad {
     }
   }
   // Which guards are allowed to press in. Everyone else circles.
-  assign(enemies, px, pz) {
+  assign(enemies, px, pz, other) {
     // Only the ones that fight hand to hand take part in the ring. Archers
     // and shamans keep their own distance and would otherwise soak up the two
     // attack tokens standing at the back doing nothing, which stalls the
     // whole engagement.
     const live = enemies.filter(e => !e.dead && e.state === 'alert' && !e.T.ranged && !e.T.fleer && !(e.rageT > 0) && !e.foe);
+    if (other) {                                          // co-op host (js/net/coop.js): the guards hunting the partner (e.pickR) get their own ring round the partner
+      this.engaged = [];
+      this.ringAround(live.filter(e => !e.pickR), px, pz);
+      this.ringAround(live.filter(e => e.pickR), other.x, other.z);
+      return;
+    }
+    this.engaged = [];
+    this.ringAround(live, px, pz);
+  }
+  ringAround(live, px, pz) {
     live.sort((a, b) => ((a.x - px) ** 2 + (a.z - pz) ** 2) - ((b.x - px) ** 2 + (b.z - pz) ** 2));
-    this.engaged = live.slice(0, TUNE.maxEngaged);
+    for (let i = 0; i < live.length && i < TUNE.maxEngaged; i++) this.engaged.push(live[i]);
     // flank slots spread evenly round the player, kept stable per guard
     const ring = live.slice(TUNE.maxEngaged);
     ring.forEach((e, i) => {
@@ -174,6 +196,7 @@ class Enemy {
     this.route = spec.route.map(p => ({ x: (p.x + 0.5) * TILE, z: (p.y + 0.5) * TILE }));
     this.ri = this.route.length > 1 ? 1 : 0;
     this.seed = spec.seed;
+    this.nid = spec.gid;                // the generator's stable id (core/gen.js stampIds), what co-op names it by; undefined for a respawn or a test spawn
     this.rng = makeRng(spec.seed ^ 0x9e3779b9);
     this.yaw = (spec.seed % 628) / 100;
     this.headYaw = 0;
@@ -182,8 +205,13 @@ class Enemy {
     this.aware = 0; this.confidence = 0;
     this.belief = null;                 // where this guard thinks you are
     this.path = []; this.pk = ''; this.rp = 0;
-    this.wait = 0; this.lookT = 0; this.lostT = 0; this.atkCd = 0; this.walkT = 0; this.stuckT = 0;
+    this.wait = spec.pause || 0; this.lookT = 0; this.lostT = 0; this.atkCd = 0; this.walkT = 0; this.stuckT = 0; this.slideSide = 1;   // pause: the generator's opening wait at the first waypoint
     this.searchSpots = []; this.searchT = 0;
+    this.handlerRef = null;             // a wolf's goblin handler (linkHandlers in core/enemytypes.js, called from main.js)
+    this.healCd = 3; this.healFx = 0; this.cast = null; this.castTarget = null;   // shaman: heals wounded allies
+    this.chargeWind = 0; this.chargeT = 0; this.cdx = 0; this.cdz = 0; this.hitMul = 1;   // boars (hitMul: the blow's multiplier, read and reset by resolveEnemyAttack)
+    this.fade = 1; this.hide = 1;       // opacity: the model's own fade and the brush's (see sync)
+    this.printId = 0;                   // the newest footprint this guard has followed
     this.strafe = this.rng() < 0.5 ? 1 : -1; this.strafeT = 0;
     this.seen = false; this.shouted = false; this.jumpy = 0;
     // Ranged state. `shoot` is a one-frame handoff: the brain decides a shot
@@ -233,13 +261,11 @@ class Enemy {
     if (T.mimic) { this.dormant = true; this.state = 'post'; }
     this.windOvr = 0; this.spring = false; this.propObj = null;
 
-    const hpBase = this.boss ? TUNE.bossHp : TUNE.enemyHp;
-    // Depth scaling: a floor-1 guard and a stage-4 guard are the same type
-    // with different numbers behind them.
-    const depth = (this.floor && this.floor.depth) || 1;
-    const depthMul = 1 + TUNE.floorHpScale * (depth - 1);
-    this.hp = this.maxHp = Math.round(hpBase * T.hpMul * depthMul);
-    this.dmgMul = T.dmgMul * (1 + TUNE.floorDmgScale * (depth - 1));
+    // Scaling is upgrades' (core/combat.js): a guard by floor within its stage AND by stage, a boss by its def and stage (final: finalBossHp/Dmg).
+    this.final = !!spec.final;
+    const sNum = floor.stageNum || 1, fNum = floor.floorNum || 1;
+    this.hp = this.maxHp = enemyMaxHp(this.boss, T, this.def, fNum, sNum, this.final);
+    this.dmgMul = enemyDmgMul(this.boss, T, this.def, fNum, sNum, this.final);   // a boss's includes TUNE.bossDmgMul
     // `r` not `radius`: this is the name core/ranged.js and js/boss.js already
     // use when they test a body against an arrow or a wall.
     this.r = T.r;
@@ -288,7 +314,7 @@ class Enemy {
     const kind = this.boss ? 'mace' : (T.weapon || rg.pick(['dagger', 'sword', 'mace']));
     const weapon = { type: 'weapon', base: kind, tier: this.boss ? 3 : tierOf() };
     this.weaponKind = kind;
-    this.spdRoll = this.boss ? 0.7 : WSTATS[kind].spd * (0.9 + rg() * 0.2);
+    this.spdRoll = this.boss ? TUNE.bossAtkSpd : WSTATS[kind].spd * (0.9 + rg() * 0.2);
     this.gear = [helmet, vest, boots, weapon].filter(Boolean);
     const cut = it => it ? Math.min(0.5, ARMOR_RED[it.cls] * TIERS[it.tier].mul) : 0;
     this.resist = { head: 1 - cut(helmet), body: 1 - cut(vest), legs: 1 - cut(boots) };
@@ -497,9 +523,11 @@ class Enemy {
       b.box(0.16, 0.12, 0.04, surf('flat', 1.0), rgb(0xffd23a), 0, y - 0.28, 0);
       b.bone_(0);
     }
+    this.buildGoo(b);
     this.mat = stage.makeMaterial();
     this.bones = this.mat.uniforms.uBones.value;
     this.tints = this.mat.uniforms.uBoneTint.value;
+    this.tints[GOO_BONE].set(1.12, 1.12, 1.08, 0.12);   // a little self-light, so the white coat reads in a dark room
     this.mesh = new THREE.Mesh(b.finish(), this.mat);
     this.mesh.frustumCulled = true;
     this.mesh.rotation.order = 'YXZ';
@@ -508,7 +536,33 @@ class Enemy {
     this.markerAlpha = 0;
   }
 
+  // Aj's Bust: a thick white coat over the whole body, a puddle underneath and a few drips. Plain batched geometry on one spare bone, so it costs
+  // no material and no draw call; writeBones shows it (identity) only while the creature is stuck and shrinks it to nothing otherwise.
+  buildGoo(b) {
+    const st = styles(), goo = rgb(0xf6f6f0), rnd = makeRng((this.seed ^ 0x6a09e667) >>> 0);
+    const H = this.rig === 'biped' ? 1.8 : this.rig === 'mimic' ? 0.8 : this.rig === 'boss' ? Math.max(1.8, ((this.body && this.body.height) || this.markerY || 3) * 0.7) : ((this.body && this.body.height) || 0.9) * 1.1;
+    const W = this.rig === 'mimic' ? 0.5 : H * 0.17, D = this.rig === 'quad' ? H * 0.8 : this.rig === 'mimic' ? 0.4 : W * 1.5;
+    this.gooOn = true; b.bone_(GOO_BONE); b.alpha_(0.88);                                 // upgrades: the coat is 0.88 opaque
+    b.disc(W * 1.7, D * 1.1, st.bone, goo, 0, 0.03, 0, 0, 12, 0.25, rnd);                 // the puddle
+    b.ell(W * 2.1, H * 0.34, D * 1.4, st.bone, goo, 0, H * 0.2, 0);                      // legs and hips
+    b.ell(W * 2.2, H * 0.4, D * 1.5, st.bone, goo, 0, H * 0.55, 0);                      // the torso
+    if (this.rig === 'biped' || this.rig === 'boss') b.ell(W * 1.5, H * 0.24, W * 1.4, st.bone, goo, 0, H * 0.88, 0);   // the head
+    for (let i = 0; i < 3; i++) b.box(0.05, 0.16 + rnd() * 0.12, 0.05, st.bone, goo, (rnd() - 0.5) * W * 2.6, 0.12, (rnd() - 0.5) * D * 1.6);   // drips
+    b.alpha_(1); b.bone_(0);
+  }
+
   // ---- senses ----------------------------------------------------------
+  // How far this guard sees you right now (perceive's range; also the radius of the Easy-mode vision fan, js/game/assist.js).
+  sightRange(player) {
+    let range = VIS_RANGE * player.exposure * player.stealthMul * this.T.vis;
+    if (player.crouching) range *= 0.78;
+    if (player.sprinting) range *= 1.2;
+    range *= 1 + this.squad.alarm * 0.3;
+    range *= player.senseMul || 1;
+    if (this.st.has('daze')) range *= 0.5;            // spore clouds: a dazed guard sees half as far
+    return range;
+  }
+
   // Sight range is scaled by how lit the player is, which the baked light map
   // knows exactly. Standing in a torch pool is genuinely dangerous now.
   perceive(dt, player, lightMap) {
@@ -518,17 +572,13 @@ class Enemy {
     const los = hasLOS(f, this.x, this.z, player.x, player.z);
 
     player.lit = lightMap ? lightMap.sample(player.x, player.z) : 0.5;
-    let range = VIS_RANGE * player.exposure * player.stealthMul * this.T.vis;
-    if (player.crouching) range *= 0.78;
-    if (player.sprinting) range *= 1.2;
-    range *= 1 + this.squad.alarm * 0.3;
-    range *= player.senseMul || 1;
-    if (this.st.has('daze')) range *= 0.5;            // spore clouds: a dazed guard sees half as far
+    const range = this.sightRange(player);
 
     // Smell ignores both the cone and the dark. A wolf that cannot see you at
     // all still knows roughly where you are, which is what makes the handler
-    // and wolf pair genuinely different to walk past than two guards.
-    if (this.T.smell && dist < this.T.smell && los) {
+    // and wolf pair genuinely different to walk past than two guards. As in
+    // upgrades it smells only a MOVING player (speed over 0.4 m/s): stand still and it loses you.
+    if (this.T.smell && dist < this.T.smell && los && Math.hypot(player.vx, player.vz) > 0.4) {
       this.aware = Math.min(1, this.aware + 0.5 * dt);
       if (this.aware > 0.35) this.belief = { x: player.x, z: player.z };
     }
@@ -536,7 +586,8 @@ class Enemy {
     // An ambusher does nothing at all until you are close enough, and then it
     // is simply awake: no gradual suspicion, no shout, no warning.
     if (this.dormant && this.ambush) {
-      if (dist < this.ambush) { this.dormant = false; this.aware = 1; this.confidence = 1; this.belief = { x: player.x, z: player.z }; this.set('alert'); }
+      // (crouch: creep up on a scarecrow and it wakes at 0.4 of the distance)
+      if (dist < this.ambush * (player.crouching ? 0.4 : 1)) { this.dormant = false; this.aware = 1; this.confidence = 1; this.belief = { x: player.x, z: player.z }; this.set('alert'); }
       return { dist, dx, dz, los };
     }
 
@@ -621,7 +672,9 @@ class Enemy {
     const wp = this.path[0];
     if (wp) {
       gx = (wp.x + 0.5) * T; gz = (wp.y + 0.5) * T;
-      if (Math.hypot(gx - this.x, gz - this.z) < 0.55) { this.path.shift(); return Math.hypot(tx - this.x, tz - this.z); }
+      const nd = Math.hypot(gx - this.x, gz - this.z);
+      collider.props = this.floor.solids; collider.radius = this.r;
+      if (nd < 0.55 || (nd < 1.3 && colBlocked(this.floor, gx, gz))) { this.path.shift(); return Math.hypot(tx - this.x, tz - this.z); }   // (a node under a prop or NPC that bulges into the tile is passed once close: the body cannot stand on it)
     }
     let dx = gx - this.x, dz = gz - this.z;
 
@@ -635,37 +688,40 @@ class Enemy {
     }
 
     let d = Math.hypot(dx, dz) || 1;
+    collider.props = this.floor.solids; collider.radius = this.r;
+    // Stuck on a corner or prop (it is gliding round them, see below, so this means that failed too): after a moment, re-path from here and steer to the
+    // nearest free spot toward the goal (the old tile centre can lie inside a prop or NPC), and after 1.2 s hop to that spot (to the tile centre if there is none).
     if (this.stuckT > 0.3) {
       this.rp = 0;
-      const cx = (Math.floor(this.x / T) + 0.5) * T, cz = (Math.floor(this.z / T) + 0.5) * T;
+      const ok = freeSpot(this.floor, this.x, this.z, gx, gz), cx = ok ? SPOT.x : (Math.floor(this.x / T) + 0.5) * T, cz = ok ? SPOT.z : (Math.floor(this.z / T) + 0.5) * T;
       if (this.stuckT > 1.2) { this.x = cx; this.z = cz; this.stuckT = 0; }
       else { dx = cx - this.x; dz = cz - this.z; d = Math.hypot(dx, dz) || 1; }
     }
     // Every kind of movement goes through here, so this is the one place that
     // needs to know about slow, cripple and freeze.
-    const step = Math.min(speed * this.st.moveMul() * dt, d);
-    const nx = this.x + dx / d * step, nz = this.z + dz / d * step, ox = this.x, oz = this.z;
-    collider.props = this.floor.solids; collider.radius = this.r;
-    if (!Player.prototype.blocked.call(collider, this.floor, nx, this.z)) this.x = nx;
-    if (!Player.prototype.blocked.call(collider, this.floor, this.x, nz)) this.z = nz;
+    const step = Math.min(speed * this.st.moveMul() * wadeMul(this.floor, this.x, this.z) * dt, d);   // (wadeMul: the Tavern's flooded patches, js/game/mechanics.js)
+    const ux = dx / d, uz = dz / d, nx = this.x + ux * step, nz = this.z + uz * step, ox = this.x, oz = this.z;
+    if (!colBlocked(this.floor, nx, this.z)) this.x = nx;
+    if (!colBlocked(this.floor, this.x, nz)) this.z = nz;
+    if (step > 0.005 && Math.hypot(this.x - ox, this.z - oz) < step * 0.3) glideRound(this, this.floor, nx, nz, ux, uz, step);   // blocked head-on by a round prop: slide along it instead of stopping
     if (step > 0.005 && Math.hypot(this.x - ox, this.z - oz) < step * 0.3) this.stuckT += dt;
     else this.stuckT = Math.max(0, this.stuckT - dt * 2);
     this.faceMove(dx, dz, dt);
     this.walkT += step * 5;
     return Math.hypot(tx - this.x, tz - this.z);
   }
-  faceMove(dx, dz, dt) { this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), 7 * dt); }
+  faceMove(dx, dz, dt) { this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), TUNE.enemyTurnAlert * dt); }   // walking and chasing turn at upgrades' one guard rate (12 rad/s); wind-up and charge telegraphs stay slower
 
   // Every one of these is the base number times the type's own multiplier, so
   // a wolf is fast and short-reaching and a brute is slow and heavy without a
   // single branch on what kind of creature this is.
-  get atkSpd() { return TUNE.enemyAtkSpd * this.spdRoll; }
-  get windTime() { return this.windOvr || TUNE.windup /Math.sqrt(this.atkSpd) * (this.boss ? 1.35 : 1) * this.T.windMul; }
+  get atkSpd() { return enemyAtkSpdOf(this.spdRoll); }
+  get windTime() { return this.windOvr || enemyWindBase(this.boss, this.T, this.atkSpd); }
   // Every field the table normalises is a MULTIPLIER on the goblin's number,
   // defaulting to 1, so the plain guard is the baseline by construction and a
   // missing field can never mean "zero reach".
-  get reach() { return TUNE.enemyReach * (this.boss ? 1.4 : this.T.reach); }
-  get chase() { return (this.boss ? TUNE.bossSpeed : TUNE.chaseSpeed * this.T.speed); }
+  get reach() { return enemyReachOf(this.boss, this.T); }
+  get chase() { return enemyChase(this.boss, this.T, this.def, this.bs ? this.bs.spd : 1); }
   get cooldown() { return TUNE.enemyCooldown / this.atkSpd * this.T.cdMul; }
   // How much a sneak attack is allowed to multiply damage by. A brute or a
   // wolf is too big or too alert to be taken out by one quiet dagger, so the
@@ -684,7 +740,8 @@ class Enemy {
   // without one falls back to the ordinary swing timing.
   get windT_() {
     const mv = this.bs && this.bs.mv;
-    if (mv && mv.wind > 0) return mv.wind;
+    if (this.windOvr) return this.windOvr;
+    if (mv && mv.wind > 0) return mv.wind * this.bs.windMul;   // a named move states its own, scaled by the phase
     return this.windTime;
   }
   // How tall this creature's model is in its own units, which is what the
@@ -692,6 +749,23 @@ class Enemy {
   get scaleK() { return this.scale; }
 
   lookAround(dt) { this.lookT += dt; this.yaw += Math.cos(this.lookT * 2.0) * 1.5 * dt; }
+
+  // The Frozen Chapel's footprints (main.js: floor.prints, a ring of 8 with ids that count up). A guard that is not alerted and can see a print newer than the
+  // last one it followed, within pt.printSight metres and pt.printAge seconds old, turns suspicious and heads for it (and on to the next, newer one).
+  followPrints(noise) {
+    const P = noise.prints, pt = noise.pt, f = this.floor;
+    let best = null;
+    for (let i = 0; i < P.list.length; i++) {
+      const p = P.list[i];
+      if (p.id <= this.printId || noise.t - p.t > pt.printAge || (best && p.id < best.id)) continue;
+      if (Math.abs(p.x - this.x) > pt.printSight || Math.abs(p.z - this.z) > pt.printSight || Math.hypot(p.x - this.x, p.z - this.z) > pt.printSight) continue;
+      best = p;
+    }
+    if (!best || !hasLOS(f, this.x, this.z, best.x, best.z)) return;
+    this.printId = best.id; this.belief = { x: best.x, z: best.z };
+    this.aware = Math.max(this.aware, pt.printSusp);
+    if (this.state === 'suspect' || this.state === 'search') { this.wait = 0; this.set('suspect'); }
+  }
 
   // A mimic shows itself: you searched it (bite, the free first strike) or something hit it. The chest it
   // stood for stops being a chest and stops being an obstacle.
@@ -709,11 +783,11 @@ class Enemy {
     if (this.T.mimic && this.dormant) this.wake(false, player);   // first, so a killing blow also retires the chest
     if (this.foe && player && !player.T) this.foe = null;   // you hit it: it turns back to you
     this.hp -= dmg; this.hitT = 0.16; this.sleepT = 0;
-    if (this.hp <= 0) { this.dead = true; this.winding = false; return true; }
+    if (this.hp <= 0) { this.dead = true; this.winding = false; this.chargeT = 0; this.chargeWind = 0; this.cast = null; this.castTarget = null; return true; }
     // Most things flinch and lose the swing they were building. A boss, a
     // brute or a bouncer does not: you cannot stunlock them, which is what
     // makes them a fight rather than a sequence of free hits.
-    if (!this.boss && !this.noStagger) { this.stun = 0.35; this.winding = false; }
+    if (!this.boss && !this.noStagger) { this.stun = 0.35; this.winding = false; this.cast = null; this.castTarget = null; }
     this.belief = { x: player.x, z: player.z };
     this.jumpy = 1;
     if (this.state !== 'alert') this.set('alert');
@@ -768,8 +842,8 @@ class Enemy {
       for (const n of noise.events) {
         if (n.src === this) continue;
         const nd = Math.hypot(n.x - this.x, n.z - this.z);
-        const reach = n.r * (hasLOS(f, this.x, this.z, n.x, n.z) ? 1 : HEAR_THROUGH_WALLS);
-        if (nd < reach) this.hear(n.x, n.z, clamp(0.4 + (1 - nd / reach) * 0.4, 0.4, 0.85));
+        const reach = n.r * this.T.hear * (hasLOS(f, this.x, this.z, n.x, n.z) ? 1 : HEAR_THROUGH_WALLS);   // as upgrades: the type's ears scale how far a sound carries (a book 2.5x, a skeleton is deaf)
+        if (nd < reach) this.hear(n.x, n.z, clamp(0.4 + (1 - nd / reach) * 0.4, 0.4, 0.85) / this.T.hear);   // (hear() multiplies by T.hear again: undone here, the awareness a sound gives stays 0.4-0.85)
       }
     }
 
@@ -787,6 +861,10 @@ class Enemy {
       }
     }
 
+    if (noise.prints && this.state !== 'alert') this.followPrints(noise);   // fresh footprints in the snow: investigate them, newest first
+    // A wolf copies its handler: when the goblin goes alert the wolf is let off the leash and told where you are.
+    const hd = this.handlerRef;
+    if (hd && !hd.dead && hd.state === 'alert' && this.state !== 'alert') { this.belief = hd.belief ? { x: hd.belief.x, z: hd.belief.z } : { x: player.x, z: player.z }; this.aware = 1; }
     let attack = null;
     if (this.state !== 'alert' && this.aware >= 1) {
       this.set('alert');
@@ -794,7 +872,7 @@ class Enemy {
       this.shouted = true;
     }
     if (this.state !== 'alert') this.shouted = false;
-    if (this.stun > 0) { this.stun -= dt; this.winding = false; this.sync(dt); return null; }
+    if (this.stun > 0) { this.stun -= dt; this.winding = false; if (this.bs) bossStagger(this); this.sync(dt); return null; }   // a parried boss drops its move (js/boss.js)
 
     switch (this.state) {
       case 'post': {
@@ -808,12 +886,18 @@ class Enemy {
       }
       case 'patrol': {
         if (this.aware >= 0.3 && this.belief) { this.set('suspect'); break; }
+        if (hd) {                                   // a wolf trots after its handler, and just waits if the handler is gone
+          if (hd.dead) { this.lookAround(dt * 0.4); break; }
+          if (Math.hypot(hd.x - this.x, hd.z - this.z) > 2.6) this.goTo(hd.x + 1.1, hd.z + 0.8, TUNE.patrolSpeed * 1.6, dt, enemies); else this.lookAround(dt * 0.4);
+          break;
+        }
         if (this.wait > 0) { this.wait -= dt; this.lookAround(dt * 0.4); break; }
         const p = this.route[this.ri];
         if (!p) { this.ri = 0; break; }
         if (this.goTo(p.x, p.z, SPEED.patrol, dt, enemies) < 0.8) {
           this.ri = (this.ri + 1) % this.route.length;
-          this.wait = 1.4 + this.rng() * 2.2;
+          // a guard stops at each waypoint (a seeded random wait, sometimes a long rest): upgrades' TUNE.patrolWait* / patrolRest*
+          this.wait = gameRng() < TUNE.patrolRestChance ? TUNE.patrolRestMin + gameRng() * (TUNE.patrolRestMax - TUNE.patrolRestMin) : TUNE.patrolWaitMin + gameRng() * (TUNE.patrolWaitMax - TUNE.patrolWaitMin);
         }
         break;
       }
@@ -846,6 +930,26 @@ class Enemy {
         // of simply swinging.
         if (this.boss && this.def) { attack = bossUpdate(this, dt, player, noise, dist, los); break; }
         this.atkCd -= dt;
+        // A boar paws the ground, then charges in a straight line (T.charge). It holds one of the squad's attack tokens like any other melee guard
+        // before it winds up, but once it is running the charge is its own: a glued boar cannot charge.
+        const C = this.st.has('stuck') ? null : this.T.charge;
+        if (C && !this.winding) {
+          if (this.chargeT > 0) {
+            this.chargeT -= dt;
+            const sp = C.speed * this.st.moveMul(), nx = this.x + this.cdx * sp * dt, nz = this.z + this.cdz * sp * dt;
+            collider.props = this.floor.solids; collider.radius = this.r;
+            if (!Player.prototype.blocked.call(collider, this.floor, nx, nz)) { this.x = nx; this.z = nz; this.walkT += sp * dt * 5; } else this.chargeT = 0;
+            this.yaw = Math.atan2(-this.cdx, -this.cdz);
+            if (Math.hypot(player.x - this.x, player.z - this.z) < 1.15) { this.chargeT = 0; this.atkCd = 1.8; this.zone = 'legs'; this.hitMul = C.dmgMul; attack = 'legs'; noise.emit(this.x, this.z, CLASH_R, this); }
+            break;
+          }
+          if (this.chargeWind > 0) {
+            this.chargeWind -= dt; this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), 6 * dt);
+            if (this.chargeWind <= 0) { this.cdx = dx / dist; this.cdz = dz / dist; this.chargeT = 1.1; }
+            break;
+          }
+          if (this.seen && los && dist >= C.min && dist <= C.max && this.atkCd <= 0 && this.squad.engaged.includes(this)) { this.chargeWind = C.wind; break; }
+        }
         if (this.winding) {
           this.windT += dt;
           if (this.windT < this.windTime) this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), 4 * dt);
@@ -873,9 +977,25 @@ class Enemy {
         // like a fight on two fronts instead of a queue.
         const R = this.T.ranged;
         if (R && !this.stun) {
-          this.castT = (this.castT || 0) - dt;
+          this.castT = (this.castT || 0) - dt; this.healCd -= dt;
+          // A shaman (R.healAt) heals a badly hurt ally in sight before it attacks: it stands and chants for R.healWind, then the ally gains R.healAmt.
+          if (this.cast === 'heal') {
+            const a = this.castTarget;
+            if (a && !a.dead) this.yaw = turnToward(this.yaw, Math.atan2(-(a.x - this.x), -(a.z - this.z)), 5 * dt);
+            this.castWind += dt;
+            if (this.castWind >= R.healWind) {
+              if (a && !a.dead) { a.hp = Math.min(a.maxHp, a.hp + R.healAmt); a.healFx = 0.7; noise.emit(this.x, this.z, 3, this); }
+              this.healCd = R.healCd; this.castT = Math.max(this.castT, 1);
+              this.cast = null; this.castTarget = null;
+            }
+            break;
+          }
+          if (R.healAt && this.healCd <= 0 && !this.casting) {
+            const ally = nearestOther(this, Enemy.all, R.healR, o => o.boss || o.hp >= o.maxHp * R.healAt || !hasLOS(f, this.x, this.z, o.x, o.z));
+            if (ally) { this.cast = 'heal'; this.castTarget = ally; this.castWind = 0; break; }
+          }
           const tooClose = dist < R.min, tooFar = dist > R.max;
-          this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), 6 * dt);
+          this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), TUNE.enemyTurnAlert * dt);
           if (tooFar) {
             const t = this.belief || { x: player.x, z: player.z };
             this.goTo(t.x, t.z, this.chase, dt, enemies);
@@ -904,7 +1024,7 @@ class Enemy {
             this.goTo(t.x, t.z, this.chase, dt, enemies);
           } else {
             // in range: hold, face, and sidestep so a fight has movement in it
-            this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), 7 * dt);
+            this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), TUNE.enemyTurnAlert * dt);
             this.strafeT -= dt;
             if (this.strafeT <= 0) { this.strafeT = 0.8 + this.rng(); this.strafe *= -1; }
             const px = -dz / dist, pz = dx / dist;
@@ -921,7 +1041,7 @@ class Enemy {
           const tx = player.x + Math.cos(a) * TUNE.flankRadius;
           const tz = player.z + Math.sin(a) * TUNE.flankRadius;
           this.goTo(tx, tz, SPEED.circle, dt, enemies);
-          this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), 6 * dt);
+          this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), TUNE.enemyTurnAlert * dt);
         }
 
         if (this.lostT > 2.6) { this.aware = 0.7; this.set('search'); }
@@ -972,6 +1092,7 @@ class Enemy {
 
     if (this.dead) {
       const k = this.rig === 'mimic' ? 0 : Math.min(1, this.deadT / 0.45);   // a dead chest does not topple
+      m.rotation.z = 0;
       m.rotation.x = k * Math.PI / 2 * 0.98;
       m.position.y = k * 0.2 * this.scale;
       this.markerAlpha = 0;
@@ -998,7 +1119,9 @@ class Enemy {
     for (let i = 0; i < 5; i++) this.pose[i] += (target[i] - this.pose[i]) * e;
 
     this.legSwing = sw;
-    this.hitT = Math.max(0, this.hitT - dt);
+    // a drunk's roll (a bandit's `sway`): it steadies when it fights
+    m.rotation.z = this.T.sway && !this.stun ? Math.sin(this.walkT * 0.5 + this.seed) * (this.state === 'alert' ? 0.04 : 0.1) : 0;
+    this.hitT = Math.max(0, this.hitT - dt); this.healFx = Math.max(0, this.healFx - dt);
     const showMark = this.state !== 'patrol' && this.state !== 'post' || this.aware > 0.2;
     this.markerAlpha += ((showMark ? 1 : 0) - this.markerAlpha) * (1 - Math.exp(-9 * dt));
     this.writeBones(false, camera, dt);
@@ -1029,7 +1152,7 @@ class Enemy {
       B[5].copy(T(0, bob, 0).multiply(pivot(0, h * 0.62,  h * 0.33,  sw, 0, 0)));
       // The head drops and thrusts forward on a lunge, which is this body's
       // only way of telegraphing a bite.
-      const lunge = this.winding ? Math.min(1, this.windT / Math.max(0.01, this.windTime)) : 0;
+      const lunge = this.winding ? Math.min(1, this.windT / Math.max(0.01, this.windTime)) : this.chargeWind > 0 ? 0.6 : 0;   // (a charging boar paws the ground: head down)
       B[6].copy(T(0, bob - lunge * h * 0.12, -lunge * h * 0.16).multiply(pivot(0, h * 0.8, 0, lunge * 0.5, 0, 0)));
     } else if (this.rig === 'mimic') {
       // A positive lid angle lifts the front edge (hinge at the back, front is -z). lunge is along +z: back, then in.
@@ -1093,7 +1216,12 @@ class Enemy {
     const nb = this.rig === 'boss' ? this.body.nb : 7;   // a boss body uses slots past 7 (7 stays the marker)
     const s = dead ? null : STATUS_TINT.find(t => this.st.has(t[0]));   // frozen, burning and the rest show on the body
     const [tr, tg, tb] = s ? s[1] : [1, 1, 1];
-    for (let i = 0; i < nb; i++) if (i !== 7) this.tints[i].set(tr, f ? tg * 0.55 : tg, f ? tb * 0.45 : tb, f * 0.35);
+    const heal = !dead && this.healFx > 0 && !f && !s;                  // a shaman's heal washes the body green for a moment
+    for (let i = 0; i < nb; i++) if (i !== 7) this.tints[i].set(heal ? 0.7 : tr, heal ? 1.6 : f ? tg * 0.55 : tg, heal ? 0.8 : f ? tb * 0.45 : tb, f * 0.35 + (heal ? 0.12 : 0));
+    // Aj's Bust: the goo coat lives on one spare bone (GOO_BONE), shrunk to nothing unless the creature is glued fast.
+    if (this.gooOn) { if (!dead && this.st.has('stuck')) B[GOO_BONE].identity(); else B[GOO_BONE].makeScale(0, 0, 0); }
+    // see-through: fade is the model's (the Lich's Bookmark), hide is the brush's (main.js updateBrush); the shader dithers the product
+    if (this.mat) this.mat.uniforms.uOpacity.value = this.fade * this.hide;
   }
 }
 
@@ -1101,3 +1229,76 @@ const STATUS_TINT = [['stuck', [1.5, 1.5, 1.4]], ['freeze', [0.5, 0.9, 1.7]], ['
                      ['cripple', [1.35, 0.85, 0.5]], ['bleed', [1.3, 0.6, 0.6]], ['slow', [0.65, 0.8, 1.35]]];
 const collider = { radius: 0.42, props: [] };
 const NO_ONE = [];     // shared empty list, so the default costs no allocation
+// Anti-stuck helpers for goTo (allocation free), from upgrades. colBlocked: is a body at (x, z) in a wall or prop? (the shared collider's radius and props must be set)
+const colBlocked = (fl, x, z) => Player.prototype.blocked.call(collider, fl, x, z);
+// Glide round the round prop (or NPC) that blocks a step: the solid whose circle the step at (nx, nz) runs into most, then a step of `step` metres along its
+// tangent (the side the heading leans to; head-on, the side it glided last time, e.slideSide), kept just outside the circle. Moves e and returns true, or false
+// (a wall corner, nothing to glide on, or no free room). The shared collider's props and radius must be set.
+function glideRound(e, fl, nx, nz, ux, uz, step) {
+  const P = collider.props; let bi = -1, bp = 0;
+  for (let i = 0; i < P.length; i++) {
+    const s = P[i]; if (!(s.r > 0)) continue;
+    const m = collider.radius + s.r, ex = nx - s.x, ez = nz - s.z, pen = m * m - (ex * ex + ez * ez);
+    if (pen > bp) { bp = pen; bi = i; }
+  }
+  if (bi < 0) return false;
+  const s = P[bi], m = collider.radius + s.r + 0.01, ex = e.x - s.x, ez = e.z - s.z, len = Math.hypot(ex, ez) || 1, tx = -ez / len, tz = ex / len, lean = ux * tx + uz * tz;
+  let sign = lean > 0.15 ? 1 : lean < -0.15 ? -1 : e.slideSide;
+  for (let k = 0; k < 2; k++, sign = -sign) {
+    let px = e.x + tx * sign * step, pz = e.z + tz * sign * step;
+    const dx = px - s.x, dz = pz - s.z, dd = Math.hypot(dx, dz) || 1;
+    if (dd < m) { px = s.x + dx / dd * m; pz = s.z + dz / dd * m; }                  // stay on the surface, not inside it
+    if (!colBlocked(fl, px, pz)) { e.x = px; e.z = pz; e.slideSide = sign; return true; }
+  }
+  return false;
+}
+const SPOT = { x: 0, z: 0 }, SPOT_R = [0.5, 1.0, 1.6];
+// The free spot within 1.6 m of (x, z) that is closest to (gx, gz), into SPOT. false when there is none.
+function freeSpot(fl, x, z, gx, gz) {
+  let best = 1e9, found = false;
+  for (let ri = 0; ri < 3; ri++) for (let k = 0; k < 8; k++) {
+    const a = k * Math.PI / 4, cx = x + Math.cos(a) * SPOT_R[ri], cz = z + Math.sin(a) * SPOT_R[ri];
+    if (colBlocked(fl, cx, cz)) continue;
+    const d = (cx - gx) * (cx - gx) + (cz - gz) * (cz - gz) + ri * 0.5;   // (a nearer spot wins a tie)
+    if (d < best) { best = d; SPOT.x = cx; SPOT.z = cz; found = true; }
+  }
+  return found;
+}
+const GOO_BONE = 47;  // the last of the 48 bone slots (js/gfx/shaders.js MAX_BONES): the stuck-goo coat. Bosses use 8 to ~20, creatures 1 to 7.
+
+// Bodies are circles. After every guard has moved (and been steered apart by the squad: goTo's separation, flank slots), this is the hard pass that
+// makes the result solid: overlapping living guards are pushed apart (half each) and guards are pushed out of the player. A guard that cannot give
+// way (glued fast by Aj's Bust, a mimic standing in for its chest, or pinned against a wall) pushes the player instead. upgrades' separateBodies.
+const LIVE = [], sepCol = { radius: 0.4, props: [] };
+function separateBodies(enemies, player, floor) {
+  sepCol.props = floor.solids;
+  const free = (x, z, r) => { sepCol.radius = r; return !Player.prototype.blocked.call(sepCol, floor, x, z); };
+  const live = LIVE; live.length = 0;
+  for (let i = 0; i < enemies.length; i++) { const e = enemies[i]; if (!e.dead && !e.gone && !(e.alt > 1.2 && e.boss)) live.push(e); }   // (a flying boss up in the air is not in anyone's way)
+  const fixed = e => e.st.has('stuck') || (e.T.mimic && e.dormant);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {
+      const a = live[i], b = live[j];
+      let dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz);
+      const min = a.r + b.r;
+      if (d >= min) continue;
+      if (d < 1e-4) { const k = (i * 7 + j * 13) % 628 / 100; dx = Math.cos(k); dz = Math.sin(k); d = 1; }   // exactly stacked: split in a fixed direction
+      else { dx /= d; dz /= d; }
+      const fa = fixed(a), fb = fixed(b);
+      if (fa && fb) continue;
+      const push = (min - Math.min(d, min)) / (fa || fb ? 1 : 2);
+      if (!fa && free(a.x - dx * push, a.z - dz * push, a.r)) { a.x -= dx * push; a.z -= dz * push; }
+      if (!fb && free(b.x + dx * push, b.z + dz * push, b.r)) { b.x += dx * push; b.z += dz * push; }
+    }
+    for (const e of live) {
+      let dx = e.x - player.x, dz = e.z - player.z, d = Math.hypot(dx, dz);
+      const min = e.r + player.radius;
+      if (d >= min) continue;
+      if (d < 1e-4) { dx = -Math.sin(player.yaw); dz = -Math.cos(player.yaw); d = 0; }   // dead centre: step the guard out in front
+      else { dx /= d; dz /= d; }
+      const push = min - d;
+      if (!fixed(e) && free(e.x + dx * push, e.z + dz * push, e.r)) { e.x += dx * push; e.z += dz * push; }
+      else if (!Player.wallHit(floor, player.x - dx * push, player.z - dz * push, player.radius)) { player.x -= dx * push; player.z -= dz * push; }
+    }
+  }
+}
