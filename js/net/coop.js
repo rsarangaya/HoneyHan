@@ -197,7 +197,7 @@ function coopAvatar() {
   if (coopS.av && coopS.avRole === coopS.role) return coopS.av;
   if (coopS.av) { stage.scene.remove(coopS.av.mesh); coopS.av.mesh.geometry.dispose(); coopS.av.mat.dispose(); }   // (hosted before, joined now: another name and colour)
   const idx = 1 - coopS.role;
-  const e = new Enemy({ x: 0, y: 0, route: [{ x: 0, y: 0 }, { x: 0, y: 0 }], seed: 4242, type: 'goblin', skin: COOP.col[idx], npc: true }, floor, stage, theme, squad);
+  const e = new Enemy({ x: 0, y: 0, route: [{ x: 0, y: 0 }, { x: 0, y: 0 }], seed: 4242, type: 'goblin', skin: COOP.col[idx], npc: true, avatar: true }, floor, stage, theme, squad);
   e.isAvatar = true; e.tagText = COOP.names[idx]; e.tagColor = COOP.hex[idx];
   e.mesh.visible = false; stage.scene.add(e.mesh); e.wait = 1e9;
   coopS.avList[0] = e; coopS.avRole = coopS.role;
@@ -205,8 +205,8 @@ function coopAvatar() {
 }
 // Poses on top of the usual limb animation: crouch, dash, zap, bow draw, block high or low. The biped's pose is five numbers (Enemy.pose: upper pitch, upper turn,
 // right arm, left arm, dip), and sync() has already written the bones from its own target, so set the ones we want and write the bones once more.
-// NOT MIRRORED (KNOWN-GAPS.md): what the partner holds. The 'lk' message (weapon base, tier, shield tier, limp) is sent and kept in coopS.look, but the avatar
-// still carries its goblin's own blade: the biped rig has no attachment bone for a swapped weapon model, and adding one is new art, not wiring.
+// What the partner holds ('lk': weapon, tier, shield tier) is drawn on spare bones of the avatar's own batch (Enemy.writeHeld, js/model/creatures.js buildHeld): coopHeld
+// hands the avatar the look and the eased block / draw amounts each frame; a wand shows only while the partner zaps, in the colour of its last bolt.
 function coopPose(av, rp) {
   const sy = av.scaleK * (rp.crouching && !rp.down ? 0.72 : 1);
   if (av.mesh.scale.y !== sy) av.mesh.scale.y = sy;
@@ -218,6 +218,11 @@ function coopPose(av, rp) {
   else if (rp.block) p[2] = p[3] = rp.pitch <= LOWGUARD ? 0.55 : 1.5;
   else return;
   av.writeBones(false, undefined, 0);
+}
+function coopHeld(av, rp, dt) {
+  const L = coopS.look, k = av.hs, e = 1 - Math.exp(-16 * dt), up = rp.down ? 0 : 1;
+  k.block += (up * rp.block - k.block) * e; k.low += ((rp.pitch <= LOWGUARD ? 1 : 0) - k.low) * e; k.draw += (up * rp.draw - k.draw) * e;
+  av.heldIn = { w: L && L.w || '', t: L ? L.t | 0 : 0, s: L && L.s >= 0 ? L.s | 0 : -1, zap: rp.zap && !rp.down ? coopS.zapKind || Object.keys(WANDS)[0] : '' };
 }
 function coopAvatarStep(dt, now) {
   const rp = coopS.rp, av = coopAvatar();
@@ -231,6 +236,7 @@ function coopAvatarStep(dt, now) {
   if (av.dead) av.deadT += dt;
   else if (rp.atk) { if (!av.winding) { av.winding = true; av.windT = 0; av.zone = 'body'; } av.windT += dt; if (av.windT > av.windTime + 0.5) av.windT = 0; }
   else av.winding = false;
+  coopHeld(av, rp, dt);
   av.sync(dt);
   coopPose(av, rp);
   const P = floor.prints;                                                         // the partner leaves footprints in the snow too
@@ -263,7 +269,7 @@ coop.recruited = () => coop.send({ k: 'al', fk: coopFloorKey() });
 // The partner's shots: entries of main.js's `shots` list flagged `ghost`, each holding a slot of the one projectiles pool (js/gfx/projectiles.js: one mesh, one
 // draw call, CPU-written dynamic geometry). They fly and are drawn here but hurt nothing: the shooter's machine decides what a shot hits. updateShots hands a
 // ghost to coopGhostStep. A wand bolt is the pool's own kind for that wand (fire, frost...), an arrow is the 'arrow' shape.
-const COOP_GHOST_MAX = 24, COOP_STUCK_MAX = 8;                                    // the pool holds PROJ_POOL (40) slots: leave room for my own shots
+const COOP_GHOST_MAX = 24, COOP_STUCK_MAX = 8;                                    // the pool holds PROJ_POOL (64) slots: leave room for my own shots
 function coopGhostShot(m) {
   let n = 0; for (const s of shots) if (s.ghost) n++;
   if (n >= COOP_GHOST_MAX) return;
@@ -624,8 +630,8 @@ coop.wand = function (kind, e) {
 };
 coop.rage = function () { coop.send({ k: 'rg' }); return rageVictims(enemies, player.x, player.z); };   // (the list only words the message)
 coop.mimicWake = function (o) { if (coopPropId(o) !== undefined) coop.send({ k: 'mw', fk: coopFloorKey(), i: coopPropId(o) }); };
-// Reforged draws no per-state tell on a chest (its lock and trap are read from o.p), so there is nothing to redraw when the partner springs one.
-const coopTell = () => {};
+// A padlock / tripwire the partner picked or disarmed goes from this screen too (dropTell, js/game/interact.js).
+const coopTell = o => dropTell(o);
 coop.requestLoot = function (o, smashed, unlocked, sprung) {                     // a chest, barrel, shelf...: the host rolls and hands out its contents
   const now = performance.now();
   if (coopPropId(o) === undefined || now - (o.asked || -1e9) < 1500) return;
@@ -712,7 +718,7 @@ coop.downed = function () {                                                     
   const S = coopS;
   if (S.rp.down || !S.link || !S.link.open) { coop.send({ k: 'end' }); coopCloseScreens(); return false; }
   coop.down = true; inv.hp = 0; cb.atk = null; cb.draw = null; cb.eat = null; cb.zap = null; player.vx = player.vz = 0; player.dashS.t = 0; knock.m = 0; cb.block = false; cb.bash = 0;
-  el('prompt').style.display = 'none';                                            // (an eating or drawing bar would stay up: nothing updates it while down)
+  el('prompt').style.display = 'none'; setSearchBar(-1);                                     // (an eating or drawing bar would stay up: nothing updates it while down)
   coop.send({ k: 'dn' });
   flash('You are down! Your partner can revive you (hold interact).');
   return true;

@@ -218,6 +218,17 @@ class Batch {
     return this;
   }
 
+  // Horizontal strip along a wall: `len` runs ALONG the wall (the wall's outward normal is (nx, 0, nz)), `depth` runs out from it, normal up (ny=1) or down (ny=-1).
+  // (face() cannot do this: for a vertical normal its width axis is always world x, so on an east or west wall the strip stuck out of the wall.)
+  ledge(len, depth, st, rgb, x, y, z, nx, nz, ny) {
+    this._grow(4);
+    const ax = -nz * len / 2, az = nx * len / 2, dx = nx * depth / 2, dz = nz * depth / 2;
+    const q = ny > 0 ? [x - ax - dx, y, z - az - dz, x + ax - dx, y, z + az - dz, x + ax + dx, y, z + az + dz, x - ax + dx, y, z - az + dz]
+                     : [x - ax - dx, y, z - az - dz, x - ax + dx, y, z - az + dz, x + ax + dx, y, z + az + dz, x + ax - dx, y, z + az - dz];
+    this._quad(q, [0, ny > 0 ? 1 : -1, 0], st, rgb, y, y);
+    return this;
+  }
+
   // Irregular lump: rubble, rocks, bread, mushrooms. Deterministic from seed.
   blob(r, st, rgb, x = 0, y = 0, z = 0, seed = 1, squash = 1) {
     this._grow(90);

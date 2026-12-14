@@ -103,13 +103,13 @@ function propPlace(p) {
   const yaw = p.yaw !== undefined ? p.yaw : (p.seed % 4) * Math.PI / 2;
   return { x: (p.x + 0.5) * TILE - Math.sin(yaw) * shift, z: (p.y + 0.5) * TILE - Math.cos(yaw) * shift, yaw, shift };
 }
-// Returns { x, z, r, bone } ; `bone` is the lid's bone index, or 0.
-function drawProp(b, p, theme, bones) {
+// Returns { x, z, r, bone, tell } ; `bone` is the lid's bone index, or 0; `tell` is the padlock / tripwire's bone in the mechanism mesh (world.mech.bones), or 0.
+function drawProp(b, p, theme, bones, tells) {
   const st = styles(), P = palette(theme);
   const rng = makeRng(p.seed);
   const { yaw, shift } = propPlace(p);
   const pos = placeTile(b, p.x, p.y, yaw, shift);
-  let bone = 0;
+  let bone = 0, tell = 0;
 
   switch (p.kind) {
     case 'chest': case 'vaultchest': {
@@ -123,8 +123,15 @@ function drawProp(b, p, theme, bones) {
       b.box(0.12 * s, 0.62 * s, 0.7 * s, st.gold, trim, 0.3 * s, 0.3 * s, 0);
       b.box(0.14, 0.14, 0.05, st.gold, trim, 0, 0.5 * s, 0.34 * s);
       if (p.holdsKey) b.box(0.06, 0.06, 0.06, st.flameHot, rgb(0xffe060), 0, 0.5 * s + 0.13, 0.34 * s);
-      if (p.locked) b.box(0.13, 0.15, 0.07, st.iron, rgb(0xb8bec8), 0, 0.38 * s, 0.36 * s);          // a padlock
-      if (p.trap) b.box(0.92 * s, 0.014, 0.014, st.cloth, rgb(0x7a2a20), 0, 0.09, 0.4 * s);          // a faint tripwire
+      // A padlock and a faint tripwire (upgrades' o.tell): on a bone of the mechanism mesh when `tells` is given, so picking the lock / disarming hides them (js/game/interact.js dropTell).
+      if (p.locked || p.trap) {
+        const tb = tells && tells.alloc();
+        if (tb) { tells.b.push(pos.x, 0, pos.z, yaw); tells.b.bone_(tb); tell = tb; }
+        const tc = tb ? tells.b : b;
+        if (p.locked) tc.box(0.13, 0.15, 0.07, st.iron, rgb(0xb8bec8), 0, 0.38 * s, 0.36 * s);
+        if (p.trap) tc.box(0.92 * s, 0.014, 0.014, st.cloth, rgb(0x7a2a20), 0, 0.09, 0.4 * s);
+        if (tb) { tells.b.bone_(0); tells.b.pop(); }
+      }
       if ((p.tier | 0) === 4) { b.alpha_(0.16); b.cyl(0, 0.55, 1.3, 14, surf('flat', 0.6), rgb(0xffd060), 0, 0.95, 0); b.alpha_(1); }   // a golden hoard glows (upgrades: an open cone at 0.16)
       // the lid gets its own bone so it can swing open without a new draw call
       bone = bones.alloc(pos.x, 0, pos.z, yaw, { hinge: [0, 0.5 * s, -0.325 * s], max: -1.2 });
@@ -241,7 +248,7 @@ function drawProp(b, p, theme, bones) {
     }
   }
   b.pop();
-  return { x: pos.x, z: pos.z, r: PROP_R[p.kind] || 0.5, bone };
+  return { x: pos.x, z: pos.z, r: PROP_R[p.kind] || 0.5, bone, tell };
 }
 
 // ---------------------------------------------------------------------------

@@ -1,15 +1,17 @@
-// Procedural sound: every sound is synthesized with WebAudio, no audio files. One global, Sfx = makeAudio(AudioContext).
+// Sound: every sound is a ZzFX sample (ZzFX by Frank Force, MIT), no audio files. One global, Sfx = makeAudio(AudioContext).
 // Without an AudioContext (Node tests, old browsers) every call is a silent no-op. The context is created on the first user gesture.
-// Layers: ambient (detuned drone pad, slow wind, sparse bell/drip tones through one echo), battle (drum pulse + rising dissonant drone,
-// built only while a fight lasts) and one-shot SFX (Sfx.play('hit')). Music state is checked about 4 times a second from update(dt);
-// nothing runs while muted or while the tab is hidden. Voices (one-shot oscillators/noise bursts) are capped at VOICE_CAP.
+// Layers: ambient (a long drone sample and a long filtered-noise "wind" sample, each re-triggered before the last ends so they overlap,
+// plus sparse bell/drip/pluck chimes), battle (a drum on the beat + a rising low drone, built only while a fight lasts) and one-shot SFX
+// (Sfx.play('hit')). ZzFX only makes one-shots, so the music is scheduled ZzFX calls from update(dt), checked about 4 times a second;
+// nothing runs while muted or while the tab is hidden. One-shot voices are capped at VOICE_CAP.
 // Audio randomness uses Math.random on purpose: it never feeds gameplay or generation, so seeded runs still repeat.
 const AUDIO = {
-  voiceCap: 16,       // concurrent one-shot voices (music is exempt: a handful of nodes)
+  voiceCap: 16,       // concurrent one-shot voices (music is exempt: a handful of sources)
   tick: 0.25,         // s between music-state checks (4 Hz)
   calm: 4,            // s with no alerted enemy before the battle layer fades back to ambient
   beat: 0.55,         // s per drum beat in battle
   sfxVol: 0.9, musicVol: 0.45,
+  musicRate: 11025,   // long music samples are low-passed content only, so they are generated at a low rate (cheap) and resampled by WebAudio
   store: 'honeyhan-audio',
 };
 // Per-theme flavour: root note (Hz), scale (semitones above the root), wind band (Hz) and level, chime kind, mean seconds between chimes.
@@ -24,78 +26,107 @@ const AUDIO_THEMES = {
   final:   { root: 41.2, sc: [0, 1, 3, 6],     wind: 180,  wg: 0.7, chime: 'bell',  gap: 12 },
 };
 
+// ---- ZzFX sample generator (ZzFX by Frank Force, MIT; written out here, not downloaded) ----
+// Params: volume, randomness, frequency, attack, sustain, release, shape (0 sine, 1 triangle, 2 saw, 3 tan, 4 noise), shapeCurve, slide,
+// deltaSlide, pitchJump, pitchJumpTime, repeatTime, noise, modulation, bitCrush, delay, sustainVolume, decay, tremolo.
+let zzfxR = 44100;                                   // sample rate used by zzfxG (set by the caller around each call)
+function zzfxG(volume = 1, randomness = 0.05, frequency = 220, attack = 0, sustain = 0, release = 0.1, shape = 0, shapeCurve = 1, slide = 0,
+  deltaSlide = 0, pitchJump = 0, pitchJumpTime = 0, repeatTime = 0, noise = 0, modulation = 0, bitCrush = 0, delay = 0, sustainVolume = 1,
+  decay = 0, tremolo = 0) {
+  const PI2 = Math.PI * 2, sign = v => (v > 0 ? 1 : -1), R = zzfxR;
+  const startSlide = slide *= 500 * PI2 / R / R;
+  let startFrequency = frequency *= (1 + randomness * 2 * Math.random() - randomness) * PI2 / R;
+  const b = [];
+  let t = 0, tm = 0, i = 0, j = 1, r = 0, c = 0, s = 0, f, length;
+  attack = attack * R + 9; decay *= R; sustain *= R; release *= R; delay *= R;
+  deltaSlide *= 500 * PI2 / R ** 3; modulation *= PI2 / R; pitchJump *= PI2 / R; pitchJumpTime *= R; repeatTime = repeatTime * R | 0;
+  for (length = attack + decay + sustain + release + delay | 0; i < length; b[i++] = s * volume) {
+    if (!(++c % (bitCrush * 100 | 0))) {
+      s = shape ? shape > 1 ? shape > 2 ? shape > 3 ? Math.sin((t % PI2) ** 3) : Math.max(Math.min(Math.tan(t), 1), -1)
+        : 1 - (2 * t / PI2 % 2 + 2) % 2 : 1 - 4 * Math.abs(Math.round(t / PI2) - t / PI2) : Math.sin(t);
+      s = (repeatTime ? 1 - tremolo + tremolo * Math.sin(PI2 * i / repeatTime) : 1) * sign(s) * Math.abs(s) ** shapeCurve;
+      s *= i < attack ? i / attack : i < attack + decay ? 1 - (i - attack) / decay * (1 - sustainVolume)
+        : i < attack + decay + sustain ? sustainVolume : i < length - delay ? (length - i - delay) / release * sustainVolume : 0;
+      s = delay ? s / 2 + (delay > i ? 0 : (i < length - delay ? 1 : (length - i) / delay) * (volume ? b[i - delay | 0] / volume : 0) / 2) : s;
+    }
+    f = (frequency += slide += deltaSlide) * Math.cos(modulation * tm++);
+    t += f - f * noise * (1 - (Math.sin(i) + 1) * 1e9 % 2);
+    if (j && ++j > pitchJumpTime) { frequency += pitchJump; startFrequency += pitchJump; j = 0; }
+    if (repeatTime && !(++r % repeatTime)) { frequency = startFrequency; slide = startSlide; j = j || 1; }
+  }
+  return b;
+}
+// Mix layers [[delaySeconds, params], ...] into one Float32Array at `rate` (volume scale v multiplies each layer's volume).
+function zzfxMix(layers, v, rate) {
+  const keep = zzfxR; zzfxR = rate;
+  try {
+    const parts = layers.map(L => { const p = L[1].slice(); p[0] = (p[0] === undefined ? 1 : p[0]) * v; return [Math.round(L[0] * rate), zzfxG(...p)]; });
+    let n = 0; for (const x of parts) n = Math.max(n, x[0] + x[1].length);
+    const out = new Float32Array(Math.max(1, n));
+    for (const x of parts) { const o = x[0], d = x[1]; for (let i = 0; i < d.length; i++) out[o + i] += d[i]; }
+    return out;
+  } finally { zzfxR = keep; }
+}
+
+// One-shot recipes: name -> layers [[delay s, [volume, randomness, freq, attack, sustain, release, shape, curve, slide, dSlide, jump, jumpTime,
+// repeat, noise, mod, crush, delay, susVol, decay, tremolo]], ...]. slide 1 = 500 Hz per second. Tuned by arithmetic, never by ear.
+const SFX = {
+  swing:  [[0, [0.3, 0.1, 420, 0.07, 0.02, 0.14, 4, 1, 3, 0, 0, 0, 0, 0.3]]],
+  hit:    [[0, [0.35, 0.1, 200, 0.001, 0.02, 0.1, 4, 1.5, -2, 0, 0, 0, 0, 0.5]], [0, [0.5, 0.05, 150, 0.001, 0.02, 0.12, 0, 1, -1.35]]],
+  block:  [[0, [0.35, 0.02, 820, 0.002, 0.05, 0.3, 1]], [0, [0.22, 0.02, 1250, 0.002, 0.03, 0.22, 1]], [0, [0.2, 0, 3000, 0, 0, 0.04, 4, 1, 0, 0, 0, 0, 0, 0.5]]],
+  parry:  [[0, [0.35, 0.02, 1100, 0.001, 0.05, 0.45, 1]], [0, [0.22, 0.02, 1780, 0.001, 0.03, 0.35, 1]], [0, [0.1, 0.02, 2650, 0.001, 0.02, 0.25, 0]],
+    [0, [0.2, 0, 4000, 0, 0, 0.04, 4, 1, 0, 0, 0, 0, 0, 0.5]]],
+  ehurt:  [[0, [0.22, 0.1, 260, 0.005, 0.04, 0.15, 2, 1, -1.2]], [0, [0.12, 0.1, 600, 0.002, 0.02, 0.08, 4, 1, -1, 0, 0, 0, 0, 0.4]]],
+  edie:   [[0, [0.28, 0.1, 210, 0.005, 0.1, 0.45, 2, 1, -0.7]], [0.05, [0.22, 0.1, 300, 0.02, 0.1, 0.25, 4, 1, -0.5, 0, 0, 0, 0, 0.6]]],
+  phurt:  [[0, [0.6, 0.05, 95, 0.003, 0.08, 0.2, 0, 1, -0.34]], [0, [0.3, 0.1, 200, 0.003, 0.05, 0.15, 4, 1, -0.5, 0, 0, 0, 0, 0.4]]],
+  step:   [[0, [0.2, 0.2, 160, 0.002, 0.01, 0.06, 4, 1, -0.3, 0, 0, 0, 0, 0.4]]],
+  dash:   [[0, [0.35, 0.1, 300, 0.08, 0.02, 0.2, 4, 1, 6, 0, 0, 0, 0, 0.4]]],
+  wand_fire:      [[0, [0.35, 0.1, 260, 0.1, 0.1, 0.3, 4, 1, -0.8, 0, 0, 0, 0, 0.4]], [0, [0.16, 0.05, 140, 0.03, 0.1, 0.17, 2, 1, 1.2]]],
+  wand_frost:     [[0, [0.22, 0.03, 1800, 0.01, 0.1, 0.24, 0, 1, 5]], [0.05, [0.14, 0.03, 2400, 0.01, 0.06, 0.18, 0, 1, 4.4]], [0, [0.12, 0, 5000, 0.02, 0.05, 0.25, 4, 1, 0, 0, 0, 0, 0, 0.3]]],
+  wand_lightning: [[0, [0.4, 0.05, 1500, 0.001, 0.05, 0.2, 4, 1, 5, 0, 0, 0, 0, 1.2]], [0, [0.22, 0.05, 70, 0.001, 0.08, 0.16, 2, 1, -0.4]]],
+  wand_force:     [[0, [0.6, 0.03, 220, 0.002, 0.1, 0.3, 0, 1, -0.9]], [0, [0.28, 0.1, 300, 0.005, 0.05, 0.2, 4, 1, -0.6, 0, 0, 0, 0, 0.6]]],
+  wand_sleep:     [[0, [0.28, 0.02, 440, 0.1, 0.2, 0.4, 0, 1, -0.3]], [0.1, [0.2, 0.02, 554, 0.1, 0.2, 0.4, 0, 1, -0.4]]],
+  bow:    [[0, [0.45, 0.05, 320, 0.001, 0.01, 0.08, 1, 1, -4.6]], [0, [0.25, 0.1, 2000, 0.001, 0.02, 0.05, 4, 1, -1, 0, 0, 0, 0, 0.5]]],
+  door:   [[0, [0.4, 0.1, 150, 0.1, 0.1, 0.3, 4, 1.5, -0.2, 0, 0, 0, 0, 0.7]], [0, [0.18, 0.03, 72, 0.05, 0.1, 0.3, 2, 1, -0.1]]],
+  chest:  [[0, [0.1, 0.05, 120, 0.01, 0.05, 0.2, 2, 1, 0.8]], [0.2, [0.2, 0.02, 1500, 0.003, 0.05, 0.3, 0]], [0.26, [0.12, 0.02, 2250, 0.003, 0.04, 0.25, 0]]],
+  pickup: [[0, [0.3, 0.02, 880, 0.002, 0.03, 0.13, 0]], [0.07, [0.3, 0.02, 1320, 0.002, 0.05, 0.17, 0]]],
+  stairs: [[0, [0.35, 0.1, 130, 0.005, 0.02, 0.14, 4, 1, -0.2, 0, 0, 0, 0, 0.4]], [0.2, [0.3, 0.1, 130, 0.005, 0.02, 0.14, 4, 1, -0.2, 0, 0, 0, 0, 0.4]],
+    [0.4, [0.27, 0.1, 130, 0.005, 0.02, 0.14, 4, 1, -0.2, 0, 0, 0, 0, 0.4]]],
+  levelup: [[0, [0.25, 0.01, 523, 0.005, 0.1, 0.4, 0]], [0.12, [0.25, 0.01, 659, 0.005, 0.1, 0.4, 0]], [0.24, [0.25, 0.01, 784, 0.005, 0.1, 0.4, 0]],
+    [0.36, [0.27, 0.01, 1047, 0.005, 0.15, 0.55, 0]]],
+  alert:  [[0, [0.14, 0.02, 440, 0.01, 0.1, 0.4, 2, 1, 0.1]], [0, [0.14, 0.02, 311, 0.01, 0.1, 0.4, 2, 1, 0.1]], [0, [0.14, 0.02, 1250, 0.01, 0.05, 0.24, 0, 1, -2.3]]],
+  bell:   [[0, [0.3, 0.01, 988, 0.002, 0.1, 1.3, 0]], [0, [0.1, 0.01, 2727, 0.002, 0.05, 0.6, 0]], [0.03, [0.12, 0.01, 1480, 0.002, 0.05, 0.8, 0]]],
+  grind:  [[0, [0.4, 0.1, 120, 0.25, 0.3, 0.35, 4, 1.5, -0.1, 0, 0, 0, 0, 0.6]], [0, [0.1, 0.05, 64, 0.2, 0.3, 0.3, 2, 1, -0.05]]],
+  boom:   [[0, [0.4, 0.05, 120, 0.001, 0.15, 0.7, 4, 1.5, -0.2, 0, 0, 0, 0, 0.8]], [0, [0.5, 0.03, 70, 0.001, 0.1, 0.6, 0, 1, -0.15]]],
+};
+const SFX_GAP = { step: 0.12, hit: 0.05, swing: 0.1, ehurt: 0.08, block: 0.1, parry: 0.1 };   // per-sound minimum seconds between plays
+const SFX_DEFAULT_GAP = 0.03;
+
 function makeAudio(Ctor, opts) {
   opts = opts || {};
   const store = opts.store !== undefined ? opts.store : (typeof localStorage !== 'undefined' ? localStorage : null);
-  let ctx = null, master = null, sfxBus = null, musBus = null, echo = null, noiseBuf = null;
-  let muted = false, vol = 0.7, hidden = false, voices = 0;
-  let amb = null, bat = null;                        // the ambient layer (built once) and the battle layer (built on demand)
+  let ctx = null, master = null, sfxBus = null, musBus = null, ambBus = null, batBus = null;
+  let muted = false, vol = 0.7, hidden = false, voices = 0, musicSrc = 0;
   let th = AUDIO_THEMES.tavern, mode = 'ambient';
-  let accT = 0, calmT = 0, batT = 0, lastAlerts = 0, nextChime = 0, nextBeat = 0, beatNo = 0, batOffAt = 0;
+  let accT = 0, calmT = 0, batT = 0, lastAlerts = 0, nextChime = 0, nextBeat = 0, beatNo = 0, nextDrone = 0, nextWind = 0, nextBatDrone = 0;
   let stepD = 0;
+  const cache = Object.create(null);                 // per-theme long samples (drone, wind), generated once on first use
   const last = Object.create(null);                  // per-sound time of the last play (throttle)
   const noop = () => {};
 
   try { const s = store && JSON.parse(store.getItem(AUDIO.store) || 'null'); if (s) { muted = !!s.muted; if (s.vol >= 0 && s.vol <= 1) vol = s.vol; } } catch (e) { /* no storage */ }
   const save = () => { try { if (store) store.setItem(AUDIO.store, JSON.stringify({ muted, vol })); } catch (e) { /* ignore */ } };
   const on = () => !!ctx && !muted && !hidden;
+  const rate = () => ctx.sampleRate || 44100;
+  const lowRate = () => Math.min(rate(), AUDIO.musicRate);
 
   // ---- engine ----
-  function endVoice() {                              // shared onended handler: free the voice and its small chain
-    voices--;
-    try { this.disconnect(); const c = this._c; if (c) for (let i = 0; i < c.length; i++) c[i].disconnect(); } catch (e) { /* already gone */ }
-  }
   function build() {
     master = ctx.createGain(); master.gain.value = muted ? 0 : vol; master.connect(ctx.destination);
     sfxBus = ctx.createGain(); sfxBus.gain.value = AUDIO.sfxVol; sfxBus.connect(master);
     musBus = ctx.createGain(); musBus.gain.value = AUDIO.musicVol; musBus.connect(master);
-    const n = Math.max(1, Math.floor((ctx.sampleRate || 44100) * 2));      // one 2 s white-noise buffer, shared by every noise voice and the wind
-    noiseBuf = ctx.createBuffer(1, n, ctx.sampleRate || 44100);
-    const d = noiseBuf.getChannelData(0); for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
-    echo = ctx.createDelay(1); echo.delayTime.value = 0.46;                // sparse tones go through one feedback echo (cheap stand-in for reverb)
-    const fb = ctx.createGain(), lp = ctx.createBiquadFilter(); fb.gain.value = 0.4; lp.type = 'lowpass'; lp.frequency.value = 1700;
-    echo.connect(lp); lp.connect(fb); fb.connect(echo); lp.connect(musBus);
-    buildAmbient();
-  }
-  function osc(type, f, dest) { const o = ctx.createOscillator(); o.type = type; o.frequency.value = f; if (dest) o.connect(dest); return o; }
-  function buildAmbient() {
-    const g = ctx.createGain(); g.gain.value = 1; g.connect(musBus);
-    const padG = ctx.createGain(); padG.gain.value = 0.16;
-    const padF = ctx.createBiquadFilter(); padF.type = 'lowpass'; padF.frequency.value = 340; padF.Q.value = 0.7;
-    padG.connect(padF); padF.connect(g);
-    const r = th.root;
-    const o = [osc('sine', r, padG), osc('sawtooth', r * 1.5 * 1.004, padG), osc('triangle', r * 2 * 0.994, padG), osc('sawtooth', r * 0.998, padG)];
-    const lfo = osc('sine', 0.06, null), lg = ctx.createGain(); lg.gain.value = 0.06; lfo.connect(lg); lg.connect(padG.gain);   // the pad breathes slowly
-    const wind = ctx.createBufferSource(); wind.buffer = noiseBuf; wind.loop = true;
-    const wf = ctx.createBiquadFilter(); wf.type = 'bandpass'; wf.Q.value = 0.9; wf.frequency.value = th.wind;
-    const wg = ctx.createGain(); wg.gain.value = 0.05 * th.wg;
-    wind.connect(wf); wf.connect(wg); wg.connect(g);
-    const wl = osc('sine', 0.08, null), wlg = ctx.createGain(); wlg.gain.value = th.wind * 0.35; wl.connect(wlg); wlg.connect(wf.frequency);   // the wind sweeps
-    for (const x of o) x.start(); lfo.start(); wind.start(); wl.start();
-    amb = { g, o, wf, wg, wlg, padF, lfo, wl, wind, padG };
-  }
-  function applyTheme() {
-    if (!amb) return;
-    const t = ctx.currentTime, r = th.root, k = [1, 1.5 * 1.004, 2 * 0.994, 0.998];
-    for (let i = 0; i < 4; i++) amb.o[i].frequency.setTargetAtTime(r * k[i], t, 2.5);   // glide to the new key: an unhurried crossfade
-    amb.wf.frequency.setTargetAtTime(th.wind, t, 2.5); amb.wlg.gain.setTargetAtTime(th.wind * 0.35, t, 2.5); amb.wg.gain.setTargetAtTime(0.05 * th.wg, t, 2.5);
-  }
-  function startBattle() {
-    if (bat || !ctx) return;
-    const g = ctx.createGain(); g.gain.value = 0; g.connect(musBus);
-    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 500; f.Q.value = 2; f.connect(g);
-    const dg = ctx.createGain(); dg.gain.value = 0.22; dg.connect(f);
-    const r = th.root * 2;
-    const o1 = osc('sawtooth', r, dg), o2 = osc('sawtooth', r * 1.414, dg), o3 = osc('square', r * 0.5, dg);   // a tritone over a low square: dissonant
-    const lfo = osc('sine', 5.5, null), lg = ctx.createGain(); lg.gain.value = 0.07; lfo.connect(lg); lg.connect(dg.gain);   // trembling
-    o1.start(); o2.start(); o3.start(); lfo.start();
-    bat = { g, f, o: [o1, o2, o3], lfo, base: r, nodes: [g, f, dg, lg] };
-    nextBeat = ctx.currentTime + 0.1; beatNo = 0; batT = 0;
-  }
-  function stopBattle() {
-    if (!bat) return;
-    const b = bat; bat = null;
-    try { for (const x of b.o) { x.stop(); x.disconnect(); } b.lfo.stop(); b.lfo.disconnect(); for (const n of b.nodes) n.disconnect(); } catch (e) { /* ignore */ }
+    ambBus = ctx.createGain(); ambBus.gain.value = 1; ambBus.connect(musBus);
+    batBus = ctx.createGain(); batBus.gain.value = 0; batBus.connect(musBus);
   }
   function syncRun() {
     if (!ctx) return;
@@ -107,88 +138,87 @@ function makeAudio(Ctor, opts) {
     } catch (e) { /* ignore */ }
   }
 
-  // ---- voices ----
-  // tone: an oscillator gliding f0 to f1 over dur with an attack/decay envelope. noise: a filtered burst of the shared buffer.
-  function room(music) { if (!music && voices >= AUDIO.voiceCap) return false; voices++; return true; }
-  function tone(type, f0, f1, dur, v, delay, bus) {
-    if (!room(false)) return;
-    const t = ctx.currentTime + (delay || 0), o = ctx.createOscillator(), g = ctx.createGain();
-    o.type = type; o.frequency.setValueAtTime(f0, t); if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + dur);
-    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(v, t + 0.006); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g); g.connect(bus || sfxBus); o._c = [g]; o.onended = endVoice;
-    o.start(t); o.stop(t + dur + 0.02);
+  // ---- playing a ZzFX buffer ----
+  // zzfx(): the mixed samples go into one AudioBuffer and play through one AudioBufferSourceNode.
+  function shoot(samples, sr, bus, at, onend) {
+    const n = samples.length, buf = ctx.createBuffer(1, n, sr), d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) { const x = samples[i]; d[i] = x > 1 ? 1 : x < -1 ? -1 : x; }   // hard limit: never past full scale
+    const s = ctx.createBufferSource(); s.buffer = buf; s.connect(bus); s.onended = onend;
+    s.start(at || 0); return s;
   }
-  function noise(dur, v, ft, f0, f1, q, delay, att) {
-    if (!room(false)) return;
-    const t = ctx.currentTime + (delay || 0), s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain(), a = att || 0.008;
-    s.buffer = noiseBuf; f.type = ft; f.Q.value = q || 0.8;
-    f.frequency.setValueAtTime(f0, t); if (f1 !== f0) f.frequency.exponentialRampToValueAtTime(Math.max(10, f1), t + dur);
-    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(v, t + a); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    s.connect(f); f.connect(g); g.connect(sfxBus); s._c = [f, g]; s.onended = endVoice;
-    s.start(t, Math.random() * 1.4, dur + 0.02);
-  }
-  // One-shot recipes. v: volume scale. Kept short; each tone/noise call is one voice.
-  const S = {
-    swing:  v => noise(0.22, 0.22 * v, 'bandpass', 500, 1800, 1.2, 0, 0.07),
-    hit:    v => { noise(0.12, 0.45 * v, 'lowpass', 1300, 300, 0.8); tone('sine', 150, 55, 0.14, 0.5 * v); },
-    block:  v => { tone('triangle', 820, 790, 0.35, 0.3 * v); tone('triangle', 1250, 1210, 0.25, 0.2 * v); noise(0.05, 0.25 * v, 'highpass', 3000, 3000); },
-    parry:  v => { tone('triangle', 1100, 1080, 0.5, 0.3 * v); tone('triangle', 1780, 1750, 0.4, 0.2 * v); tone('sine', 2650, 2600, 0.3, 0.1 * v); noise(0.05, 0.3 * v, 'highpass', 4000, 4000); },
-    ehurt:  v => { tone('sawtooth', 260, 140, 0.2, 0.16 * v); noise(0.1, 0.12 * v, 'bandpass', 900, 500, 1); },
-    edie:   v => { tone('sawtooth', 210, 50, 0.55, 0.2 * v); noise(0.35, 0.18 * v, 'lowpass', 700, 150, 0.7, 0.05); },
-    phurt:  v => { tone('sine', 95, 48, 0.28, 0.6 * v); noise(0.2, 0.3 * v, 'lowpass', 500, 150, 0.7); },
-    step:   v => noise(0.07, 0.1 * v, 'lowpass', 380, 220, 0.7),
-    dash:   v => noise(0.3, 0.3 * v, 'bandpass', 400, 3000, 1.0, 0, 0.08),
-    wand_fire:      v => { noise(0.5, 0.3 * v, 'bandpass', 1000, 300, 0.9, 0, 0.1); tone('sawtooth', 140, 320, 0.3, 0.12 * v); },
-    wand_frost:     v => { tone('sine', 1800, 2700, 0.35, 0.18 * v); tone('sine', 2400, 3200, 0.25, 0.1 * v, 0.05); noise(0.3, 0.12 * v, 'highpass', 4500, 6000); },
-    wand_lightning: v => { noise(0.25, 0.4 * v, 'highpass', 1800, 4000, 0.7); tone('square', 70, 28, 0.25, 0.2 * v); },
-    wand_force:     v => { tone('sine', 220, 40, 0.4, 0.5 * v); noise(0.25, 0.25 * v, 'lowpass', 900, 120, 0.7); },
-    wand_sleep:     v => { tone('sine', 440, 330, 0.7, 0.2 * v); tone('sine', 554, 415, 0.7, 0.14 * v, 0.1); },
-    bow:    v => { tone('triangle', 320, 110, 0.09, 0.35 * v); noise(0.07, 0.2 * v, 'bandpass', 2200, 1500, 1); },
-    door:   v => { noise(0.5, 0.3 * v, 'lowpass', 500, 180, 0.8, 0, 0.1); tone('sawtooth', 72, 52, 0.45, 0.15 * v); },
-    chest:  v => { tone('sawtooth', 120, 230, 0.28, 0.08 * v); tone('sine', 1500, 1500, 0.35, 0.12 * v, 0.2); tone('sine', 2250, 2250, 0.3, 0.08 * v, 0.26); },
-    pickup: v => { tone('sine', 880, 880, 0.16, 0.22 * v); tone('sine', 1320, 1320, 0.22, 0.2 * v, 0.07); },
-    stairs: v => { noise(0.18, 0.28 * v, 'lowpass', 260, 130, 0.8); noise(0.18, 0.25 * v, 'lowpass', 260, 130, 0.8, 0.2); noise(0.18, 0.22 * v, 'lowpass', 260, 130, 0.8, 0.4); },
-    levelup: v => { tone('sine', 523, 523, 0.5, 0.2 * v); tone('sine', 659, 659, 0.5, 0.2 * v, 0.12); tone('sine', 784, 784, 0.5, 0.2 * v, 0.24); tone('sine', 1047, 1047, 0.7, 0.22 * v, 0.36); },
-    alert:  v => { tone('sawtooth', 440, 466, 0.5, 0.12 * v); tone('sawtooth', 311, 330, 0.5, 0.12 * v); tone('sine', 1250, 900, 0.3, 0.12 * v); },
-    bell:   v => { tone('sine', 988, 988, 1.4, 0.22 * v); tone('sine', 988 * 2.76, 988 * 2.76, 0.7, 0.08 * v); tone('sine', 1480, 1480, 0.9, 0.1 * v, 0.03); },   // a tripwire bell (Goblin Market): not in upgrades, which rings it silently
-    grind:  v => { noise(0.9, 0.3 * v, 'lowpass', 420, 140, 0.8, 0, 0.25); tone('sawtooth', 64, 46, 0.8, 0.08 * v); },                                         // a Library shelf starting to slide (not in upgrades either)
-    boom:   v => { noise(0.9, 0.7 * v, 'lowpass', 900, 60, 0.9); tone('sine', 70, 28, 0.7, 0.6 * v); },
-  };
-  const GAP = { step: 0.12, hit: 0.05, swing: 0.1, ehurt: 0.08, block: 0.1, parry: 0.1 };   // per-sound minimum seconds between plays
+  function endVoice() { voices--; try { this.disconnect(); } catch (e) { /* already gone */ } }
+  function endMusic() { musicSrc--; try { this.disconnect(); } catch (e) { /* already gone */ } }
+  function music(samples, sr, bus, at) { if (musicSrc >= 12) return; musicSrc++; shoot(samples, sr, bus, at, endMusic); }
 
+  // ---- one-shots ----
   function play(name, v) {
     if (!on()) return;
-    const fn = S[name]; if (!fn) return;
-    const t = ctx.currentTime, g = GAP[name] === undefined ? 0.03 : GAP[name];
+    const L = SFX[name]; if (!L) return;
+    const t = ctx.currentTime, g = SFX_GAP[name] === undefined ? SFX_DEFAULT_GAP : SFX_GAP[name];
     if (t - (last[name] === undefined ? -9 : last[name]) < g) return;
     if (voices >= AUDIO.voiceCap) return;
-    last[name] = t; fn(v === undefined ? 1 : v);
+    last[name] = t; voices++;
+    try { shoot(zzfxMix(L, v === undefined ? 1 : v, rate()), rate(), sfxBus, 0, endVoice); } catch (e) { voices--; }
   }
 
   // ---- music ----
-  function chime() {                                 // one sparse tone from the theme's scale, bell / drip / pluck, through the echo
-    const deg = th.sc[(Math.random() * th.sc.length) | 0], oct = 3 + ((Math.random() * 3) | 0), f = th.root * Math.pow(2, oct + deg / 12);
-    if (th.chime === 'bell') { tone('sine', f, f, 3.2, 0.1, 0, echo); tone('sine', f * 2.76, f * 2.76, 1.4, 0.04, 0, echo); }
-    else if (th.chime === 'drip') tone('sine', f * 2, f, 0.12, 0.1, 0, echo);
-    else tone('triangle', f, f, 0.6, 0.1, 0, echo);
+  // Long loops-by-overlap: each sample fades in and out, and the next copy starts before the last ends.
+  function ambientSamples() {
+    const key = th === AUDIO_THEMES.tavern ? 'tavern' : Object.keys(AUDIO_THEMES).find(k => AUDIO_THEMES[k] === th);
+    if (cache[key]) return cache[key];
+    const r = th.root, sr = lowRate(), o = [3, 3, 3];   // attack, sustain, release (seconds): 9 s, retriggered every 6 s
+    const drone = zzfxMix([
+      [0, [0.07, 0, r, o[0], o[1], o[2], 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]],
+      [0, [0.04, 0, r * 1.5 * 1.004, o[0], o[1], o[2], 2, 1, 0, 0, 0, 0, 0.0, 0, 0, 0, 0, 1, 0]],
+      [0, [0.05, 0, r * 2 * 0.994, o[0], o[1], o[2], 1, 1, 0, 0, 0, 0, 16, 0, 0, 0, 0, 1, 0, 0.35]],   // this one breathes: slow tremolo
+      [0, [0.04, 0, r * 0.998, o[0], o[1], o[2], 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]],
+    ], 1, sr);
+    // Wind: ZzFX noise (shape 4), then a one-pole band-pass (low-pass at 1.4x, high-pass at 0.6x the theme's band) done in plain JS.
+    const raw = zzfxMix([[0, [1, 0, 200, 2.5, 3, 2.5, 4, 1, 0, 0, 0, 0, 0, 1]]], 1, sr);
+    const aL = 1 - Math.exp(-2 * Math.PI * th.wind * 1.4 / sr), aH = 1 - Math.exp(-2 * Math.PI * th.wind * 0.6 / sr);
+    let lp = 0, hp = 0, pk = 1e-6;
+    for (let i = 0; i < raw.length; i++) { lp += aL * (raw[i] - lp); hp += aH * (lp - hp); raw[i] = lp - hp; if (Math.abs(raw[i]) > pk) pk = Math.abs(raw[i]); }
+    const k = 0.5 * th.wg * 0.1 / pk;                // the old pad sat near 0.16, the wind near 0.05 x its level
+    for (let i = 0; i < raw.length; i++) raw[i] *= k * (0.8 + 0.2 * Math.sin(i / sr * 2 * Math.PI * 0.08));   // slow swell
+    return (cache[key] = { drone, wind: raw, sr });
   }
-  function drum(t, accent) {                         // a low thud: a sine drop (voice exempt from the cap: two or three a second at most)
+  function ambient(t) {
+    if (t >= nextDrone || t >= nextWind) {
+      const s = ambientSamples();
+      if (t >= nextDrone) { music(s.drone, s.sr, ambBus, 0); nextDrone = t + 6; }
+      if (t >= nextWind) { music(s.wind, s.sr, ambBus, 0); nextWind = t + 5.5; }
+    }
+  }
+  function chime() {                                 // one sparse tone from the theme's scale, bell / drip / pluck, with ZzFX's own echo
+    const deg = th.sc[(Math.random() * th.sc.length) | 0], oct = 3 + ((Math.random() * 3) | 0), f = th.root * Math.pow(2, oct + deg / 12);
+    const L = th.chime === 'bell' ? [[0, [0.1, 0.01, f, 0.003, 0.2, 3, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0.18, 1, 0]], [0, [0.04, 0.01, f * 2.76, 0.003, 0.05, 1.4, 0]]]
+      : th.chime === 'drip' ? [[0, [0.12, 0.02, f * 2, 0.002, 0.01, 0.1, 0, 1, -f / 50, 0, 0, 0, 0, 0, 0, 0, 0.2]]]
+      : [[0, [0.1, 0.02, f, 0.003, 0.03, 0.55, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0.2]]];
+    music(zzfxMix(L, 1, rate()), rate(), ambBus, 0);
+  }
+  function drum(at, accent) {                        // a low thud (voice counted but exempt from the cap: two or three a second at most)
     if (voices >= AUDIO.voiceCap + 4) return;
     voices++;
-    const o = ctx.createOscillator(), g = ctx.createGain(), v = accent ? 0.55 : 0.3;
-    o.frequency.setValueAtTime(accent ? 110 : 85, t); o.frequency.exponentialRampToValueAtTime(38, t + 0.16);
-    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(v, t + 0.006); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
-    o.connect(g); g.connect(musBus); o._c = [g]; o.onended = endVoice; o.start(t); o.stop(t + 0.24);
+    try {
+      shoot(zzfxMix([[0, [accent ? 0.8 : 0.5, 0.02, accent ? 110 : 85, 0.002, 0.03, 0.18, 0, 1, accent ? -0.95 : -0.7]]], 1, rate()), rate(), batBus, at, endVoice);
+    } catch (e) { voices--; }
+  }
+  function batDrone(k) {                             // a tritone over a low saw: dissonant, trembling, higher the longer the fight goes
+    const r = th.root * 2 * (1 + 0.25 * k), sr = lowRate();
+    music(zzfxMix([
+      [0, [0.07, 0, r, 0.8, 1.2, 1.2, 1, 1, 0, 0, 0, 0, 0.18, 0, 0, 0, 0, 1, 0, 0.3]],
+      [0, [0.06, 0, r * 1.414, 0.8, 1.2, 1.2, 1, 1, 0, 0, 0, 0, 0.18, 0, 0, 0, 0, 1, 0, 0.3]],
+      [0, [0.05, 0, r * 0.5, 0.8, 1.2, 1.2, 2, 1, 0, 0, 0, 0, 0.18, 0, 0, 0, 0, 1, 0, 0.3]],
+    ], 1, sr), sr, batBus, 0);
   }
   function setMode(m) {
     if (m === mode) return;
     mode = m; const t = ctx.currentTime;
     if (m === 'battle') {
-      startBattle(); batT = 0;
-      bat.g.gain.setTargetAtTime(1, t, 0.7); amb.g.gain.setTargetAtTime(0.15, t, 0.9);
+      nextBeat = t + 0.1; beatNo = 0; batT = 0; nextBatDrone = 0;
+      batBus.gain.setTargetAtTime(1, t, 0.7); ambBus.gain.setTargetAtTime(0.15, t, 0.9);
     } else {
-      if (bat) { bat.g.gain.setTargetAtTime(0, t, 1.0); batOffAt = t + 5; }
-      amb.g.gain.setTargetAtTime(1, t, 1.4);
+      batBus.gain.setTargetAtTime(0, t, 1.0); ambBus.gain.setTargetAtTime(1, t, 1.4);
     }
   }
   // The 4 Hz step: alertCount = enemies hunting you right now.
@@ -198,21 +228,21 @@ function makeAudio(Ctor, opts) {
     lastAlerts = alerts;
     if (alerts > 0) { calmT = 0; if (mode !== 'battle') setMode('battle'); }
     else if (mode === 'battle' && (calmT += AUDIO.tick) >= AUDIO.calm) setMode('ambient');
-    if (mode === 'battle' && bat) {
+    ambient(t);                                      // the pad and wind carry on under a fight (ducked) and fade back up after
+    if (mode === 'battle') {
       batT += AUDIO.tick;
       const k = Math.min(batT, 40) / 40;               // the drone climbs over the fight
-      bat.o[0].frequency.setTargetAtTime(bat.base * (1 + 0.25 * k), t, 0.5); bat.o[1].frequency.setTargetAtTime(bat.base * 1.414 * (1 + 0.25 * k), t, 0.5);
-      bat.f.frequency.setTargetAtTime(500 + 1200 * k, t, 0.5);
+      if (t >= nextBatDrone) { batDrone(k); nextBatDrone = t + 2.2; }
       while (nextBeat < t + 0.5) { drum(nextBeat, beatNo % 4 === 0); if (beatNo % 4 === 1) drum(nextBeat + AUDIO.beat * 0.5, false); beatNo++; nextBeat += AUDIO.beat * (1 - 0.25 * k); }
-    } else {
-      if (bat && t > batOffAt) stopBattle();
-      if (mode === 'ambient' && t >= nextChime) { if (nextChime > 0) chime(); nextChime = t + th.gap * (0.5 + Math.random()); }
-    }
+    } else if (t >= nextChime) { if (nextChime > 0) chime(); nextChime = t + th.gap * (0.5 + Math.random()); }
   }
 
   const api = {
     play,
     get mode() { return mode; }, get voices() { return voices; }, get muted() { return muted; }, get volume() { return vol; }, get started() { return !!ctx; },
+    get names() { return Object.keys(SFX); },
+    // The raw mixed samples for a one-shot (no context needed): used by the tests to check peak and length.
+    render(name, v, sr) { return SFX[name] ? zzfxMix(SFX[name], v === undefined ? 1 : v, sr || 44100) : null; },
     alertFn: null,                                   // set by the game: () => number of enemies hunting the player
     unlock() {                                       // first user gesture: create (or resume) the context
       if (!Ctor) return false;
@@ -224,7 +254,7 @@ function makeAudio(Ctor, opts) {
     setHidden(h) { hidden = !!h; syncRun(); },
     setTheme(id) {
       const n = AUDIO_THEMES[id] || AUDIO_THEMES.tavern;
-      if (n === th) return; th = n; if (ctx) applyTheme();
+      if (n === th) return; th = n; nextDrone = 0; nextWind = 0;   // the new key's drone starts on the next check and overlaps the old one's tail
     },
     update(dt) {                                     // every frame: one add and a compare; the work runs 4 times a second
       if (!on()) return;

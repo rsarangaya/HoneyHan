@@ -135,8 +135,8 @@ function buildWorld(stage, floor, theme) {
 
       // plinth: a battered base course, grimier and proud of the wall
       b.face(TILE, PLINTH, wallSt, plinthCol, qx, PLINTH / 2, qz, nx, 0, nz);
-      b.face(TILE, OUT_P, st.slab, rgb(theme.wall, 0.78),
-             cx + nx * (TILE / 2 + OUT_P / 2), PLINTH, cz + nz * (TILE / 2 + OUT_P / 2), 0, 1, 0);
+      b.ledge(TILE, OUT_P, st.slab, rgb(theme.wall, 0.78),
+             cx + nx * (TILE / 2 + OUT_P / 2), PLINTH, cz + nz * (TILE / 2 + OUT_P / 2), nx, nz, 1);
 
       // the field, split at the string course
       b.face(TILE, BAND_Y - PLINTH, wallSt, tint, px, (BAND_Y + PLINTH) / 2, pz, nx, 0, nz);
@@ -145,12 +145,12 @@ function buildWorld(stage, floor, theme) {
 
       // string course: the one horizontal line the eye follows round a room
       b.face(TILE, BAND_H, st.slab, bandCol, bx, BAND_Y + BAND_H / 2, bz, nx, 0, nz);
-      b.face(TILE, OUT_B, st.slab, rgb(theme.wall, 0.34),
-             cx + nx * (TILE / 2 + OUT_B / 2), BAND_Y, cz + nz * (TILE / 2 + OUT_B / 2), 0, -1, 0);
+      b.ledge(TILE, OUT_B, st.slab, rgb(theme.wall, 0.34),
+             cx + nx * (TILE / 2 + OUT_B / 2), BAND_Y, cz + nz * (TILE / 2 + OUT_B / 2), nx, nz, -1);
 
       // cornice: catches the torchlight and stops the wall dead at the ceiling
-      b.face(TILE, LIP, st.slab, rgb(theme.trim, 0.5),
-             cx + nx * (TILE / 2 - LIP / 2), WALL_H - LIP / 2, cz + nz * (TILE / 2 - LIP / 2), 0, -1, 0);
+      b.ledge(TILE, LIP, st.slab, rgb(theme.trim, 0.5),
+             cx + nx * (TILE / 2 - LIP / 2), WALL_H - LIP / 2, cz + nz * (TILE / 2 - LIP / 2), nx, nz, -1);
     }
   }
 
@@ -211,6 +211,9 @@ function buildWorld(stage, floor, theme) {
   }
   // ---- props, decor, doors, torches -------------------------------------
   const propObjs = [];
+  const mechB = new Batch(2048); let mechN = 1, runeB = null, mistB = null;
+  // A chest's padlock / tripwire is drawn into the mechanism mesh on a bone of its own, so it can be scaled to nothing once the lock is picked or the trap disarmed.
+  const tells = { b: mechB, alloc: () => (mechN < MAX_BONES ? mechN++ : 0) };
   for (const p of floor.props) {
     if (p.mimic) {                       // drawn by its enemy (main.js); here it is only the thing you search
       const m = propPlace(p);
@@ -218,14 +221,13 @@ function buildWorld(stage, floor, theme) {
       continue;
     }
     const b = chunkOf(p.x, p.y);
-    const r = drawProp(b, p, theme, bones);
-    propObjs.push({ p, x: r.x, z: r.z, r: r.r, bone: r.bone });
+    const r = drawProp(b, p, theme, bones, tells);
+    propObjs.push({ p, x: r.x, z: r.z, r: r.r, bone: r.bone, tell: r.tell });
   }
   // The parts the theme mechanics move or pulse are not in the chunk meshes. They live in a few small meshes of their own, drawn by the same program
   // (stage.makeMaterial: no new material kind): ONE mechanism mesh with a bone each for the Library's sliding shelves and the Market's tripwire bells (a shelf
   // slides by its bone matrix, a spent bell is scaled to nothing), and one mesh each for the Final Chamber's rune circle and its mist, whose material
   // opacity (uOpacity, dithered) is pulsed by js/game/mechanics.js. Bones here are this material's own: the world's 48 are not touched.
-  const mechB = new Batch(2048); let mechN = 1, runeB = null, mistB = null;
   const decorObjs = [];
   for (const d of floor.decor) {
     let b = chunkOf(clamp(d.x, 0, w - 1), clamp(d.y, 0, h - 1)), bone = 0;

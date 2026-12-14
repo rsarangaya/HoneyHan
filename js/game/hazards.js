@@ -105,7 +105,7 @@ function explodeAt(x, z, src) {
       else e.dormant = false;
     }
     if (e.T.bomb && e.fuse > 0) e.chained = true;                          // a lit goblin killed by a blast drops a bomb that goes off almost at once
-    if (e.hurt(blast(d), { x, z })) { if (e.boss) bossDefeated(e); else makeCorpse(e, false); }
+    if (e.hurt(blast(d), { x, z })) { if (e.boss) bossDefeated(e); else { e.cause = 'was blown up'; makeCorpse(e, false); deathLine(e); } }
     else if (e.T.bomb && e.fuse > BOMB.chain) e.fuse = BOMB.chain;         // a lit goblin that survives goes off right after
   }
   const al = hazardAlly();

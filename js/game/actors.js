@@ -96,7 +96,7 @@ Object.assign(Enemy.prototype, {
           const dmg = TUNE.enemyDmg * this.dmgMul * ZONE_MUL[this.zone] * ((t.resist && t.resist[this.zone]) || 1);
           const killed = t.hurt(dmg, this);
           Sfx.play('hit', 0.4);
-          if (killed && !t.isAlly) makeCorpse(t, false);
+          if (killed && !t.isAlly) { t.cause = this.isAlly ? 'was cut down by the ally' : 'was beaten down by its own side'; makeCorpse(t, false); deathLine(t); }
           else if (!killed && this.rageT > 0 && !t.isAlly && !(t.rageT > 0) && t.enrage(this.rageT, this.rageFrom.x, this.rageFrom.z)) t.rageTarget = this;
         }
       }
@@ -152,4 +152,4 @@ Object.assign(Enemy.prototype, {
 });
 
 // A death by bleeding or burning still leaves a body, loot and XP.
-Enemy.prototype.onDot = e => { if (e.boss) bossDefeated(e); else if (!e.isAlly) makeCorpse(e, false); };
+Enemy.prototype.onDot = e => { if (e.boss) bossDefeated(e); else if (!e.isAlly) { makeCorpse(e, false); deathLine(e); } };

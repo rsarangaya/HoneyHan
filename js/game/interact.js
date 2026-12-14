@@ -60,7 +60,7 @@ function targetInfo(o) {
 const SEARCH_NOISE = { chest: 3, vaultchest: 3, barrel: 4, rubble: 4, pantry: 3, door: 5, sarcophagus: 6, well: 4, cage: 3, anvil: 3, crate: 4 };
 
 function updateSearch(dt) {
-  if (coop.on && coop.revivePrompt()) { search = null; return null; }   // beside a downed partner the interact key revives (js/net/coop.js)
+  if (coop.on && coop.revivePrompt()) { search = null; setSearchBar(-1); return null; }   // beside a downed partner the interact key revives (js/net/coop.js)
   const target = lookTarget();
   const info = target && targetInfo(target);
   const holding = player.keys[KEYS.interact];
@@ -77,12 +77,26 @@ function updateSearch(dt) {
   if (cb.eat) show('…', `Eating ${FOOD[cb.eat.it.kind].name} (attack to stop)`, Math.min(1, cb.eat.t / cb.eat.dur) * 100);
   else if (cb.draw) { const f = Math.min(1, cb.draw.t / wstats().draw); show(keyName(KEYS.attack), f >= 1 ? 'Release to fire' : 'Drawing…', f * 100); }
   else if (target) show(E, info.label, search && info.time ? Math.min(1, search.t / info.time) * 100 : 0);
-  else if (inv.stones > 0) show(E, `Throw a stone  (${inv.stones})`, 0);
   else prompt.style.display = 'none';
+  setSearchBar(search && info && info.time > 0 ? Math.min(1, search.t / info.time) : -1, info && info.label);
   return target;
+}
+// The timed-use bar under the prompt (search, open, lockpick, careful search/disarm, doors): fill = progress, hidden (-1) when nothing is being held.
+function setSearchBar(f, label) {
+  const b = el('searchBar');
+  if (!b) return;
+  b.style.display = f < 0 ? 'none' : 'block';
+  if (f < 0) { el('searchFill').style.width = '0%'; return; }
+  el('searchLabel').textContent = /pick the lock/i.test(label || '') ? 'Picking...' : /carefully/i.test(label || '') ? 'Searching carefully...' : 'Searching...';
+  el('searchFill').style.width = (f * 100) + '%';
 }
 
 // ---- locks and traps -------------------------------------------------------
+// A padlock or tripwire goes when its job is done: its bone (in the mechanism mesh, world.js) is scaled to nothing. Only when neither is left on the chest.
+function dropTell(o) {
+  if (!o || !o.tell || o.p.locked || o.p.trap || !world.mech || !world.mech.bones) return;
+  world.mech.bones[o.tell].makeScale(0, 0, 0);
+}
 function springTrap(kind, o) {
   if (kind === 'dart') {
     damage(TRAP.dart);
@@ -90,13 +104,15 @@ function springTrap(kind, o) {
     flash('A dart shoots out of the chest!', 'bad');
   } else if (kind === 'gas') {
     if (bossFxGet()) bossFx.ping(o.x, o.z, TRAP.gasRadius, 0x9bd86a, TRAP.fx);
-    if (Math.hypot(player.x - o.x, player.z - o.z) < TRAP.gasRadius && hasLOS(floor, o.x, o.z, player.x, player.z)) {
+    if (!inSafe && Math.hypot(player.x - o.x, player.z - o.z) < TRAP.gasRadius && hasLOS(floor, o.x, o.z, player.x, player.z)) {
       addStatus('daze', TRAP.gasDaze); addStatus('slow', TRAP.gasSlow);
     }
     for (const e of enemies) {
       if (e.dead || Math.hypot(e.x - o.x, e.z - o.z) >= TRAP.gasRadius || !hasLOS(floor, o.x, o.z, e.x, e.z)) continue;
       e.addStatus('daze', TRAP.gasDaze); e.addStatus('slow', TRAP.gasSlow);
     }
+    const al = hazardAlly();                                       // upgrades: the recruited ally in the cloud is dazed and slowed too
+    if (al && Math.hypot(al.x - o.x, al.z - o.z) < TRAP.gasRadius && hasLOS(floor, o.x, o.z, al.x, al.z)) { al.addStatus('daze', TRAP.gasDaze); al.addStatus('slow', TRAP.gasSlow); }
     flash('A cloud of gas bursts from the chest!', 'bad');
   } else {
     loud(TRAP.alarmNoise);
@@ -181,9 +197,9 @@ function finishSearch(o, smashed) {
       noise = LOCKPICK.noise; discover('item:lockpick', 'Lockpick');
       if (gameRng() < LOCKPICK.breakChance) { if (--pk.n <= 0) inv.remove(pk); flash('The lockpick snapped!'); }
     }
-    o.p.locked = false; o.p.grade = LOCKED.gradeUp; discover('chest:locked', 'Locked chests');
+    o.p.locked = false; o.p.grade = LOCKED.gradeUp; dropTell(o); discover('chest:locked', 'Locked chests');
   } else if (chest && o.p.trap) {
-    const kind = o.p.trap; o.p.trap = null; discover('chest:trap', 'Trapped chests');
+    const kind = o.p.trap; o.p.trap = null; dropTell(o); discover('chest:trap', 'Trapped chests');
     if (player.crouching) { noise = 0; flash('You disarm the trap.', 'good'); }
     else { sprung = true; springTrap(kind, o); }
     if (state === 'dead') return;
@@ -208,7 +224,6 @@ function finishSearch(o, smashed) {
     const text = inv.add(d);
     if (text) got.push(text);
     else if (d.type === 'arrows') notes.push('quiver full');
-    else if (d.type === 'stones') notes.push('no room for stones');
     else left.push(d);
   }
   if (left.length) { o.p.left = left; notes.push(`pack full, ${left.length} left`); }

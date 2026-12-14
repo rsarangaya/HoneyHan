@@ -12,19 +12,50 @@ const Screens = (() => {
   function startKeys() {
     const show = [['forward', 'Move'], ['sprint', 'Sprint'], ['crouch', 'Crouch'], ['lean', 'Lean'],
                   ['interact', 'Interact'], ['attack', 'Attack'], ['block', 'Block / parry'], ['inventory', 'Pack']];
-    el('startKeys').innerHTML = show.map(([k, label]) =>
-      `<div><span>${label}</span><b>${k === 'forward' ? 'WASD' : keyName(KEYS[k])}</b></div>`).join('');
+    el('startKeys').innerHTML = show.map(([k, label]) => {
+      const caps = k === 'forward' ? ['W', 'A', 'S', 'D'] : [keyName(KEYS[k])];                 // key caps: a long label never runs into its key
+      return `<div class="k"><span>${label}</span><span class="caps">${caps.map(c => `<kbd>${c}</kbd>`).join('')}</span></div>`;
+    }).join('');
   }
 
   // ---- codex -------------------------------------------------------------
   // The words are upgrades' (js/menu.js), card for card; tools/tests/browser/codex.parity.test.js compares them. A few cards sit under Reforged's own key (listed with
   // reasons in that test). allCards() is the test hook: every card as data, discovered or not.
   let collect = null;
+  // Contrast: a card name in its own colour must read on the dark card (4.5:1). A colour that does not is lightened toward white.
+  const lumOf = hex => { const v = [1, 3, 5].map(i => parseInt(hex.substr(i, 2), 16) / 255).map(x => x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
+  const legible = c => {
+    if (!/^#[0-9a-f]{6}$/i.test(c || '')) return '#efe6d2';
+    let rgb = [1, 3, 5].map(i => parseInt(c.substr(i, 2), 16));
+    for (let n = 0; n < 10 && (lumOf('#' + rgb.map(x => x.toString(16).padStart(2, '0')).join('')) + 0.05) / 0.064 < 4.5; n++) rgb = rgb.map(x => Math.round(x + (255 - x) * 0.14));
+    return '#' + rgb.map(x => x.toString(16).padStart(2, '0')).join('');
+  };
+  // The glyph a codex card gets, from its key (or, for the always-known cards, its name).
+  const STATUS_ICON = { burn: 'flame', bleed: 'drop', freeze: 'wand_frost', slow: 'dash', stun: 'star', daze: 'eye', cripple: 'boots', stuck: 'lock' };
+  const OPEN_ICON = { 'Noise symbol': 'wave', 'Easy assists': 'eye', Dash: 'dash', Exhaustion: 'heart' };
+  function cardIcon(key, name) {
+    const [a, b] = key.split(':');
+    if (a === 'open') return Icons.svg(OPEN_ICON[name] || 'scroll');
+    if (a === 'potion') return Icons.of({ type: 'potion', kind: b });
+    if (a === 'food') return Icons.of({ type: 'food', kind: b });
+    if (a === 'wand') return b === 'bust' ? Icons.svg('wand') : Icons.of({ type: 'wand', kind: b });
+    if (a === 'weapon') return Icons.svg(b);
+    if (a === 'armor') return Icons.slot(b);
+    if (a === 'status') return Icons.svg(STATUS_ICON[b] || 'flame');
+    if (a === 'enemy') return Icons.svg('skull');
+    if (a === 'boss') return Icons.svg('crown');
+    if (a === 'tier') return Icons.svg('star');
+    const m = { 'item:shield': 'shield', 'item:gold': 'coin', 'item:arrows': 'arrow', 'item:key': 'key', 'item:chest': 'chestbox', 'item:lockpick': 'pick', 'chest:locked': 'lock', 'chest:trap': 'flame',
+      'item:altar': 'altar', 'quest:shrine': 'altar', 'quest:lair': 'skull', 'quest:wanted': 'user', 'quest:thief': 'bag', 'quest:prisoner': 'lock', 'quest:ally': 'users', 'item:hunger': 'food',
+      'item:dunce': 'helmet', 'item:rechargewand': 'wand_recharge', 'item:rage': 'horn', 'item:shop': 'coin' }[key];
+    return Icons.svg(m || 'scroll');
+  }
+  const cardHtml = (key, name, color, lines) => { const c = legible(color);
+    return `<div class="card" style="--rc:${c}"><span class="ico">${cardIcon(key, name)}</span><div class="nm" style="color:${c}">${name}</div><ul>${lines.map(l => `<li>${l}</li>`).join('')}</ul><span class="more"></span></div>`; };
   const card = (key, name, color, lines) => { if (collect) collect.push({ key, name, color, lines }); return discovered.has(key)
-    ? `<div class="card"><div class="nm" style="color:${color || '#efe6d2'}">${name}</div><ul>${lines.map(l => `<li>${l}</li>`).join('')}</ul></div>`
-    : `<div class="card locked"><div class="nm">???</div><ul><li>Not discovered yet.</li></ul></div>`; };
-  const open = (name, color, lines) => { if (collect) collect.push({ key: 'open:' + name, name, color, lines }); return `<div class="card"><div class="nm" style="color:${color}">${name}</div><ul>${lines.map(l => `<li>${l}</li>`).join('')}</ul></div>`; };   // always known
-
+    ? cardHtml(key, name, color, lines)
+    : `<div class="card locked"><span class="ico">${cardIcon(key, name)}</span><div class="nm">???</div><ul><li>Not discovered yet.</li></ul></div>`; };
+  const open = (name, color, lines) => { if (collect) collect.push({ key: 'open:' + name, name, color, lines }); return cardHtml('open:' + name, name, color, lines); };   // always known
   function itemCards() {
     const out = [];
     out.push(open('Noise symbol', '#e8d878', ['The small sound-wave symbol under the hunger bar shows whether enemies can hear you: dark when silent (standing still or creeping crouched), then one, two or three lit arcs as you walk, sprint or fight.', 'It follows the real noise: heavy armor, the Library hush and loud actions raise it. Crouch and stand still to go dark.']));
@@ -33,10 +64,6 @@ const Screens = (() => {
     out.push(open('Exhaustion', '#e0883a', ['With less stamina than an attack costs you can still attack, but very slowly (a swing, bow draw or shield bash takes 2.5 times as long). Stamina never drops below zero and it only starts to refill after a short pause. The bar flashes red and EXHAUSTED shows when you try something tired. Blocking needs some stamina left, and a guard that breaks is still broken.']));
     out.push(card('item:gold', 'Gold', '#e8c860', ['Money. Spend it at the goblin merchant, who sets up shop on one floor from 1 to 4. He also buys your spare gear.']));
     out.push(card('item:arrows', 'Arrows', '#c8c8c8', ['Ammo for the bow. One per shot, up to 25 in the quiver. Arrows that miss often lie where they landed: walk over one to pick it up again.']));
-    out.push(card('item:stones', 'Throwing Stones', '#b8b2a4', [   // Reforged only: upgrades has no thrown stones
-      'Press the interact key with nothing in front of you to throw one where you are looking.',
-      'It lands with a clatter. Guards who hear it walk over to look, and they will not look twice at the same spot.',
-      'The single cheapest way to move a sentry off a door.']));
     out.push(card('item:key', 'Keys', '#e8c860', ['Open a locked room (armory, vault or brewery) on the same floor. Each key hides in a chest. Hold the interact key at the door.']));
     out.push(card('item:chest', 'Chests', '#e8c860', CHEST_NAMES.map((n, i) => `${n} (${TIERS[i].name} colour on the minimap): ${CHEST_BLURB[i]}`).concat('Deeper floors have better chests more often. Better chests take a little longer to open and are a little louder.')));
     out.push(card('item:lockpick', 'Lockpick', '#c8ccd4', [`Picks a locked chest: hold the interact key for about ${LOCKPICK.time} s. It is quiet (${LOCKPICK.noise} m), but each attempt has a ${Math.round(LOCKPICK.breakChance * 100)}% chance to snap the pick.`, `Found in barrels and rubble (about ${Math.round(LOCKPICK.drop * 100)}%), dropped by bandits and thieves (about ${Math.round(LOCKPICK.corpseDrop * 100)}%), and sold by the goblin merchant for ${OTHER_PRICE.lockpick} gold.`]));
@@ -113,57 +140,59 @@ const Screens = (() => {
   });
 
   // ---- panels ------------------------------------------------------------
+  // Small builders shared by the settings, options and controls tabs: a grouped card, a labelled row, a toggle switch, a labelled slider and a segmented control.
+  // Every control keeps the data-* attribute the click and input handlers below (and the tests) look for.
+  const group = (icon, title, body) => `<section class="setcard"><h3 class="ch">${Icons.svg(icon)}${title}</h3>${body}</section>`;
+  const setRow = (label, sub, right) => `<div class="set"><div class="lab"><span>${label}</span>${sub ? `<small>${sub}</small>` : ''}</div><div class="rt">${right}</div></div>`;
+  const sw = (attr, on, label, sub) => setRow(label, sub, `<span class="state">${on ? 'On' : 'Off'}</span><button class="sw" ${attr} role="switch" aria-checked="${!!on}" aria-label="${label}"></button>`);
+  const seg = items => `<div class="seg" role="group">${items.map(([attr, label, on]) => `<button ${attr} class="${on ? 'on' : ''}" aria-pressed="${!!on}">${label}</button>`).join('')}</div>`;
+  const slider = (id, label, min, max, step, val, txt) => `<div class="set col"><div class="top"><span>${label}</span><b class="val" id="${id}V">${txt}</b></div>
+    <input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${val}" style="--p:${((val - min) / (max - min) * 100).toFixed(1)}%" aria-label="${label}"></div>`;
+  const infoRow = (label, id, val) => `<div class="set info"><div class="lab"><span>${label}</span></div><b class="val"${id ? ` id="${id}"` : ''}>${val}</b></div>`;
+  const nbox = (icon, html, cls = '') => `<div class="nbox${cls ? ' ' + cls : ''}">${Icons.svg(icon)}<span>${html}</span></div>`;
+
   function controlsHtml() {
-    const rows = CONTROL_LABELS.map(([a, label]) =>
-      `<div class="row"><span>${label}</span><button data-bind="${a}" class="${listening === a ? 'on' : ''}">${listening === a ? 'press a key…' : keyName(KEYS[a])}</button></div>`).join('');
-    return `<div class="note">${note || (listening ? 'Esc cancels.' : 'Click an action, then press the key or mouse button you want. A key already in use is swapped.')}</div>${rows}
-      <div class="row dim"><span>Pause menu</span><span>Esc</span></div>
-      <p><button data-act="resetKeys">Reset to defaults</button></p>`;
+    const lab = listening && CONTROL_LABELS.find(l => l[0] === listening);
+    const rows = CONTROL_LABELS.map(([a, label]) => {
+      const on = listening === a;
+      return `<div class="krow${on ? ' act' : ''}"><span>${label}</span><button data-bind="${a}" class="keycap${on ? ' listening' : ''}" aria-label="${label}: ${keyName(KEYS[a])}. Click to change.">${on ? 'press a key…' : keyName(KEYS[a])}</button></div>`;
+    }).join('');
+    const msg = lab ? `Press the key or mouse button for <b>${lab[1]}</b>. Esc cancels.` : (note || 'Click a key cap, then press the key or mouse button you want. A key already in use is swapped.');
+    return `<div class="ctlbar">${nbox(lab ? 'keyboard' : 'info', msg, lab ? 'listen' : '')}<button data-act="resetKeys">${Icons.svg('reset')}Reset to defaults</button></div>
+      <div class="keylist${listening ? ' cap' : ''}">${rows}<div class="krow fixed"><span>Pause menu</span><kbd>Esc</kbd></div></div>`;
   }
 
   function settingsHtml() {
-    const q = ['low', 'medium', 'high'].map(k =>
-      `<button data-q="${k}" class="${settings.quality === k ? 'on' : ''}">${k}</button>`).join(' ');
-    const toggle = (k, label) => `<div class="row"><span>${label}</span><button data-t="${k}">${settings[k] ? 'On' : 'Off'}</button></div>`;
-    return `<div class="note">${note || 'Quality changes take effect immediately.'}</div>
-      <div class="row"><span>Quality</span><span>${q}</span></div>
-      <div class="row"><span>Field of view <b class="dim">${settings.fov}°</b></span>
-        <input type="range" id="sFov" min="65" max="100" step="1" value="${settings.fov}"></div>
-      <div class="row"><span>Mouse sensitivity <b class="dim">${settings.sensitivity.toFixed(2)}×</b></span>
-        <input type="range" id="sSens" min="0.3" max="2.5" step="0.05" value="${settings.sensitivity}"></div>
-      <h3>Sound</h3>
-      <div class="row"><span>Sound</span><button data-snd="mute">${Sfx.muted ? 'Off' : 'On'}</button></div>
-      <div class="row"><span>Volume <b class="dim">${Math.round(Sfx.volume * 100)}%</b></span>
-        <input type="range" id="sVol" min="0" max="1" step="0.05" value="${Sfx.volume}"></div>
-      <h3>Display</h3>
-      ${toggle('grain', 'Film grain')}
-      ${toggle('headbob', 'Head bob')}
-      ${toggle('shake', 'Camera shake on hit')}
-      ${toggle('hints', 'Tutorial hints')}
-      <h3>Renderer</h3>
-      <div class="row dim"><span>Shader programs</span><span id="statProg">2</span></div>
-      <div class="row dim"><span>Textures</span><span id="statTex">2</span></div>
-      <div class="row dim"><span>Draw calls this floor</span><span id="statDraw">—</span></div>
-      <div class="row dim"><span>Triangles this floor</span><span id="statTri">—</span></div>`;
+    const q = seg(['low', 'medium', 'high'].map(k => [`data-q="${k}"`, k, settings.quality === k]));
+    const video = group('monitor', 'Video', setRow('Quality', 'Takes effect at once.', q)
+      + slider('sFov', 'Field of view', 65, 100, 1, settings.fov, settings.fov + '°')
+      + sw('data-t="grain"', settings.grain, 'Film grain') + sw('data-t="headbob"', settings.headbob, 'Head bob') + sw('data-t="shake"', settings.shake, 'Camera shake on hit'));
+    const audio = group('speaker', 'Audio', sw('data-snd="mute"', !Sfx.muted, 'Sound') + slider('sVol', 'Volume', 0, 1, 0.05, Sfx.volume, Math.round(Sfx.volume * 100) + '%'));
+    const game = group('gamepad', 'Gameplay and assist', slider('sSens', 'Mouse sensitivity', 0.3, 2.5, 0.05, settings.sensitivity, settings.sensitivity.toFixed(2) + '×')
+      + sw('data-t="hints"', settings.hints, 'Tutorial hints')
+      + setRow('Difficulty', assist.easy ? 'Easy (assists) is on.' : 'Normal. Easy only adds see-through aids.', '<button data-tab="options">Options</button>'));
+    const ctl = group('keyboard', 'Controls', setRow('Key bindings', 'Move, attack, dash, quickslots and more.', '<button data-tab="controls">Rebind keys</button>'));
+    const rend = group('cpu', 'Renderer', infoRow('Shader programs', 'statProg', 2) + infoRow('Textures', 'statTex', 2) + infoRow('Draw calls this floor', 'statDraw', '—') + infoRow('Triangles this floor', 'statTri', '—'));
+    return `${note ? nbox('info', note) : ''}<div class="setgrid"><div class="setcol">${video}${rend}</div><div class="setcol">${audio}${game}${ctl}</div></div>`;
   }
 
   // The Options tab (W11, W12): the difficulty (Easy turns on the two see-through aids) and adaptive quality, as upgrades' menu.js Options tab.
   function optionsHtml() {
-    const row = (act, label, on, text) => `<div class="row"><span>${label}</span><button data-act="${act}" class="${on ? 'on' : ''}">${text}</button></div>`;
     const lvl = settings.autoQuality ? qualityKey(settings) : settings.quality;
-    return `<div class="note">${note || 'Easy only adds see-through aids. It changes nothing about damage or enemy senses.'}</div>
-      <h3>Difficulty</h3>
-      ${row('diffN', 'Normal', !assist.easy, assist.easy ? 'Choose' : 'Chosen')}
-      ${row('diffE', 'Easy (assists)', assist.easy, assist.easy ? 'Chosen' : 'Choose')}
-      ${assist.easy ? row('aVis', 'Show enemy vision zones', assist.vision, assist.vision ? 'On' : 'Off') + row('aHear', 'Show hearing range (walking, not crouched)', assist.hearing, assist.hearing ? 'On' : 'Off') : '<div class="row dim"><span>Easy shows where guards are looking and how far your steps carry.</span><span></span></div>'}
-      <h3>Performance</h3>
-      ${row('qAuto', 'Quality Auto (lowers detail when frames are slow)', settings.autoQuality, settings.autoQuality ? 'On' : 'Off')}
-      <div class="row dim"><span>Drawing at the <b>${lvl}</b> preset${settings.autoQuality && lvl !== settings.quality ? ' (Auto, below your ' + settings.quality + ')' : ''}</span><span>${settings.autoQuality ? 'level ' + (settings.autoLevel | 0) : ''}</span></div>`;
+    const lab = txt => `<div class="set info"><div class="lab"><span>${txt}</span></div></div>`;
+    const diff = group('eye', 'Difficulty', setRow('Difficulty', '', seg([['data-act="diffN"', 'Normal', !assist.easy], ['data-act="diffE"', 'Easy (assists)', assist.easy]]))
+      + lab('Easy only adds see-through aids. It changes nothing about damage or enemy senses.')
+      + (assist.easy ? sw('data-act="aVis"', assist.vision, 'Show enemy vision zones') + sw('data-act="aHear"', assist.hearing, 'Show hearing range (walking, not crouched)')
+        : lab('Easy shows where guards are looking and how far your steps carry.')));
+    const perf = group('cpu', 'Performance', sw('data-act="qAuto"', settings.autoQuality, 'Quality Auto', 'Lowers detail when frames are slow.')
+      + `<div class="set info"><div class="lab"><span>Drawing at the <b>${lvl}</b> preset${settings.autoQuality && lvl !== settings.quality ? ' (Auto, below your ' + settings.quality + ')' : ''}</span></div><b class="val">${settings.autoQuality ? 'level ' + (settings.autoLevel | 0) : ''}</b></div>`);
+    return `${note ? nbox('info', note) : ''}<div class="setgrid"><div class="setcol">${diff}</div><div class="setcol">${perf}</div></div>`;
   }
 
+  let cxq = '';                                                                    // the codex search text (kept across tabs and re-renders)
   function codexHtml() {
     const sections = { items: 'Items', supplies: 'Food & wands', equipment: 'Equipment', enemies: 'Enemies', bosses: 'Bosses', status: 'Statuses' };
-    const tabs = Object.entries(sections).map(([k, v]) => `<button data-g="${k}" class="${gtab === k ? 'on' : ''}">${v}</button>`).join(' ');
+    const tabs = Object.entries(sections).map(([k, v]) => `<button data-g="${k}" class="${gtab === k ? 'on' : ''}">${v}</button>`).join('');
     const grid = list => `<div class="cards">${list.join('')}</div>`;
     let body, all;
     if (gtab === 'equipment') {
@@ -174,141 +203,238 @@ const Screens = (() => {
       body = `<h3>Food</h3>${grid(f)}<h3>Wands</h3>${grid(w)}`;
     } else { all = { items: itemCards, enemies: enemyCards, bosses: bossCards, status: statusCards }[gtab](); body = grid(all); }
     const got = all.filter(x => !x.includes('card locked')).length;
-    return `<div class="tabs">${tabs}<span class="dim" style="margin-left:auto;align-self:center">Discovered ${got} / ${all.length}</span></div>${body}`;
+    return `<div class="tabs cxbar"><div class="tabbar">${tabs}</div>
+        <div class="cxsearch">${Icons.svg('search')}<input id="cxq" type="text" placeholder="Search discovered entries" aria-label="Search the codex" autocomplete="off" spellcheck="false" value="${esc(cxq)}"></div>
+        <span class="dim cnt">Discovered ${got} / ${all.length}</span></div>
+      <div class="cxbody">${body}<div class="nores hid">Nothing discovered matches that search.</div></div>`;
+  }
+  // After a codex render: flag cards whose text is cut off (click to expand) and apply the search box. Hiding is done with a class, never by rebuilding.
+  function codexAfter() {
+    const cards = [...pausePanel.querySelectorAll('.card:not(.locked)')];
+    const cut = cards.filter(c => { const u = c.querySelector('ul'); return u.scrollHeight > u.clientHeight + 2; });
+    for (const c of cut) { c.classList.add('long'); c.tabIndex = 0; c.setAttribute('role', 'button'); c.setAttribute('aria-expanded', 'false'); }
+    filterCodex();
+  }
+  function filterCodex() {
+    const root = pausePanel.querySelector('.cxbody'); if (!root) return;
+    const q = cxq.trim().toLowerCase();
+    for (const c of root.querySelectorAll('.card')) c.classList.toggle('hid', !!q && (c.classList.contains('locked') || !c.textContent.toLowerCase().includes(q)));
+    for (const g of root.querySelectorAll('.cards')) {
+      const any = !!g.querySelector('.card:not(.hid)'); g.classList.toggle('hid', !any);
+      const h = g.previousElementSibling; if (h && h.tagName === 'H3') h.classList.toggle('hid', !any);
+    }
+    root.querySelector('.nores').classList.toggle('hid', !q || !!root.querySelector('.card:not(.hid)'));
   }
 
+  const TABS = [['settings', 'Settings'], ['options', 'Options'], ['controls', 'Controls'], ['codex', 'Codex']];
+  let lastTab = '', armAbandon = false;
+  const HOOKS = ['data-tab', 'data-g', 'data-bind', 'data-act', 'data-q', 'data-t', 'data-snd'];
   function renderPause() {
     const t = { controls: controlsHtml, settings: settingsHtml, options: optionsHtml, codex: codexHtml }[tab]();
-    pausePanel.innerHTML = `<div class="win">
-      <h1>${session.started ? 'Paused' : 'HoneyHan'}</h1>
-      <h2>Reforged</h2>
-      <div class="tabs">
-        <button data-tab="settings" class="${tab === 'settings' ? 'on' : ''}">Settings</button>
-        <button data-tab="options" class="${tab === 'options' ? 'on' : ''}">Options</button>
-        <button data-tab="controls" class="${tab === 'controls' ? 'on' : ''}">Controls</button>
-        <button data-tab="codex" class="${tab === 'codex' ? 'on' : ''}">Codex</button>
-      </div>
+    const prev = pausePanel.querySelector('.body'), keep = prev && lastTab === tab ? prev.scrollTop : 0;                      // a click re-renders: keep the scroll position and the focused control
+    const fa = document.activeElement, fsel = fa && pausePanel.contains(fa) ? HOOKS.filter(a => fa.hasAttribute(a)).map(a => `[${a}="${fa.getAttribute(a)}"]`)[0] : '';
+    const started = session.started;
+    pausePanel.innerHTML = `<div class="win pause fixed">
+      <div class="hdr"><h1>${started ? 'Paused' : 'HoneyHan'}<span class="ver">Reforged</span></h1>
+        <div class="tabbar">${TABS.map(([k, v]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${v}</button>`).join('')}</div>
+        <span class="sp"></span>
+        <button class="xbtn" data-act="resume" title="${started ? 'Resume' : 'Back'} (Esc)">${Icons.svg('x')} ${started ? 'Close' : 'Back'} <kbd>Esc</kbd></button></div>
       <div class="body">${t}</div>
       <div class="foot"><span class="dim">Everything here is saved in this browser.</span>
-        <span><button data-act="abandon">Abandon run</button>
-        <button class="primary" data-act="resume">${session.started ? 'Resume' : 'Back'}</button></span></div>
+        <span class="btns"><button class="danger" data-act="abandon">${armAbandon ? 'Click again to abandon' : 'Abandon run'}</button>
+        <button class="primary" data-act="resume">${started ? 'Resume' : 'Back'}</button></span></div>
     </div>`;
+    lastTab = tab;
+    const nb = pausePanel.querySelector('.body'); if (nb && keep) nb.scrollTop = keep;
     if (tab === 'settings' && window.renderStats) {
       el('statDraw').textContent = window.renderStats.draws;
       el('statTri').textContent = window.renderStats.tris.toLocaleString();
     }
+    if (tab === 'codex') codexAfter();
+    if (fsel) { const f = pausePanel.querySelector(fsel); if (f) f.focus({ preventScroll: true }); }
   }
 
+  // ---- the end screen (death / run complete): js/main.js endRun puts this into #pause ------------------
+  const fmtTime = s => { s = Math.max(0, Math.round(s)); const h = (s / 3600) | 0, m = ((s % 3600) / 60) | 0, x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
+  function endHtml(won) {
+    const st = HUD.stats, stat = (icon, v, l) => `<div class="estat">${Icons.svg(icon)}<b>${v}</b><span>${l}</span></div>`;
+    return `<div class="win end">
+      <div class="endico${won ? ' won' : ''}">${Icons.svg(won ? 'crown' : 'skull')}</div>
+      <h1>${won ? 'Run complete' : `You died on stage ${stageNum}, floor ${floorNum}`}</h1>
+      <p class="lede">${won ? `The Cinder Wyrm is dead. You made it through all ${STAGES} stages and the final chamber.` : 'Click to start a new run.'}</p>
+      <div class="estats">${stat('stairs', stageNum, 'Stage')}${stat('stairs', floorNum, 'Floor')}${stat('sword', st.kills, 'Kills')}
+        ${stat('coin', inv.gold, 'Gold')}${stat('star', prog.level, 'Level')}${stat('clock', st.time > 0 ? fmtTime(st.time) : '—', 'Time')}</div>
+      <p class="seed">Seed ${runSeed} · ${theme.name}</p>
+      <div class="btns"><button class="primary" id="againBtn">Start a new run</button><button data-act="copySeed">${Icons.svg('copy')} Copy seed</button></div></div>`;
+  }
   // ---- inventory ---------------------------------------------------------
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const colorOf = it => it.type === 'arrows' ? '#a88a5a' : itemColor(it);
+  const rarOf = it => it.tier !== undefined ? it.tier : it.type === 'wand' && WANDS[it.kind].legendary ? 4 : -1;    // the tier index that drives the glow, -1 for plain stock
   const nameHtml = it => `<span style="color:${itemColor(it)}">${itemName(it)}${it.n > 1 && it.type !== 'key' ? ' ×' + it.n : ''}</span>`;
-  const sub = it => it.type === 'weapon' || it.type === 'armor'
-    ? tierName(it) + (it.type === 'armor' ? ' ' + ARMOR_LABEL[it.slot].toLowerCase() : '')
-    : it.type === 'wand' ? `Wand · ${it.charges} charge${it.charges === 1 ? '' : 's'}` : it.type === 'rage' ? `Recording · ${it.charges} play${it.charges === 1 ? '' : 's'}`
+  const sub = it => it.base === 'spear' ? (isLimp(it) ? 'Legendary spear · LIMP' : `Legendary spear · ${it.charges}/${WSTATS.spear.kills} kills left`)
+    : it.type === 'weapon' ? tierName(it) + ' ' + it.base
+    : it.type === 'armor' ? tierName(it) + ' ' + ARMOR_LABEL[it.slot].toLowerCase()
+    : it.type === 'wand' ? `Wand · ${it.charges} charge${it.charges === 1 ? '' : 's'}` : it.type === 'rage' ? `Legendary recorder · ${it.charges} play${it.charges === 1 ? '' : 's'}`
     : it.type === 'shield' ? tierName(it) + ' shield'
     : { potion: 'Potion', food: 'Food', rechargewand: 'Recharge wand', lockpick: 'Tool', key: 'Key' }[it.type] || '';
   const selected = () => !sel ? null : sel.src === 'pack' ? inv.find(sel.id) : inv.equip[sel.slot];
+  const entryItem = e => !e ? null : e.src === 'pack' ? inv.find(e.id) : inv.equip[e.slot];
+  let hov = null;                                                                  // the tile under the mouse: the details panel previews it
 
+  // Rise and fall against the equipped piece, as small green/red arrows.
   function compare(it) {
+    const chip = (v, good, txt) => `<span class="d ${v === 0 ? 'eq' : good ? 'up' : 'dn'}">${v === 0 ? '=' : v > 0 ? '▲' : '▼'} ${txt}</span>`;
+    const sg = (v, n) => (v >= 0 ? '+' : '') + v.toFixed(n);
+    let body = '';
     if (it.type === 'weapon') {
       const a = weaponStats(it), b = weaponStats(inv.equip.weapon);
       if (a.ranged || b.ranged) return '';
-      const d = a.dmg - b.dmg;
-      return `vs equipped: damage ${d >= 0 ? '+' : ''}${d.toFixed(1)}, swing ${a.dur >= b.dur ? '+' : ''}${(a.dur - b.dur).toFixed(2)} s`;
-    }
-    if (it.type === 'armor') {
+      const d = a.dmg - b.dmg, s = a.dur - b.dur, z = x => Math.abs(x) < 0.005 ? 0 : x;
+      body = chip(z(d), d > 0, `${sg(d, 1)} damage`) + chip(z(s), s < 0, `${sg(s, 2)} s swing`);
+    } else if (it.type === 'armor') {
       const cur = inv.equip[it.slot];
-      const d = armorStats(it).red - (cur ? armorStats(cur).red : 0);
-      return `vs equipped: ${d >= 0 ? '+' : ''}${Math.round(d * 100)}% ${ARMOR_ZONE[it.slot]} protection`;
+      const d = Math.round((armorStats(it).red - (cur ? armorStats(cur).red : 0)) * 100);
+      body = chip(d, d > 0, `${d >= 0 ? '+' : ''}${d}% ${ARMOR_ZONE[it.slot]} protection`);
+    } else return '';
+    return `<div class="cmp"><span class="lbl">vs equipped</span>${body}</div>`;
+  }
+
+  // Little drawn pictures of the three one-of-a-kind pieces (upgrades' itemIcon). Ian's Hog is drawn standing tall, or limp and sagging.
+  // mini drops the LIMP label (too small to read in a tile).
+  function itemIcon(it, mini) {
+    const svg = inner => `<svg class="icon" width="74" height="96" viewBox="0 0 74 96">${mini ? inner.replace(/<text[^>]*>LIMP<\/text>/, '') : inner}</svg>`;
+    if (it.base === 'spear') {
+      if (isLimp(it)) return svg('<path d="M14 90 C 24 50, 36 36, 52 30 C 62 28, 64 40, 60 56" fill="none" stroke="#b8a888" stroke-width="5" stroke-linecap="round"/><path d="M14 90 C 24 50, 36 36, 52 30 C 62 28, 64 40, 60 56" fill="none" stroke="#9a5a64" stroke-width="1" stroke-dasharray="3 4"/><polygon points="55,54 65,54 60,82" fill="#8e8a92"/><rect x="54" y="50" width="12" height="5" fill="#8a8068"/><path d="M60 46 l-3 -8 M60 46 l3 -8" stroke="#8a6068" stroke-width="3"/><text x="4" y="12" fill="#e8908a" font-size="11" font-weight="700">LIMP</text>');
+      return svg('<line x1="37" y1="92" x2="37" y2="26" stroke="#e6d4ae" stroke-width="5" stroke-linecap="round"/><path d="M35 90 q4 -10 0 -20 t1 -18 t-1 -18 M39 86 q-3 -8 1 -16 t-1 -14" fill="none" stroke="#a04a58" stroke-width="1"/><polygon points="37,2 45,26 29,26" fill="#d8dce4" stroke="#fff" stroke-width="1"/><rect x="32" y="26" width="10" height="5" fill="#d9a830"/><path d="M37 34 l-4 12 h8 z" fill="#c02a2a"/>');
     }
+    if (it.unique === 'dunce') return svg('<polygon points="37,4 62,84 12,84" fill="#f4f1e4" stroke="#bbb" stroke-width="2"/><ellipse cx="37" cy="86" rx="28" ry="6" fill="#e6e2d0" stroke="#bbb"/><text x="37" y="66" text-anchor="middle" fill="#c02a2a" font-size="30" font-weight="900" font-family="serif">D</text><circle cx="37" cy="5" r="4" fill="#c02a2a"/>');
+    if (it.kind === 'bust') return svg('<rect x="33" y="30" width="6" height="60" rx="3" fill="#5a3a20" transform="rotate(12 36 60)"/><circle cx="26" cy="26" r="10" fill="#fff" stroke="#ddd"/><ellipse cx="22" cy="42" rx="4" ry="8" fill="#fff"/><ellipse cx="32" cy="46" rx="3" ry="6" fill="#fff"/><ellipse cx="18" cy="28" rx="3" ry="5" fill="#fff"/>');
     return '';
+  }
+
+  // One square icon tile (pack, quickslots, equipment, shop): rarity border, quantity or charges badge, optional quickslot key badge. Names live in the tooltip.
+  function tileHtml(it, attrs = '', o = {}) {
+    const r = rarOf(it);
+    const bd = it.type === 'wand' || it.type === 'rage' ? it.charges : it.base === 'spear' ? (isLimp(it) ? 0 : it.charges) : it.n > 1 && it.type !== 'key' ? '×' + it.n : '';
+    const tip = itemName(it) + (sub(it) ? ' · ' + sub(it) : '');
+    return `<div class="tile${r >= 0 ? ' r' + r : ''}${o.cls ? ' ' + o.cls : ''}" ${attrs} style="--rc:${colorOf(it)}" title="${esc(tip)}">${itemIcon(it, true) || Icons.of(it)}${o.quick ? `<span class="qn">${o.quick}</span>` : ''}${bd !== '' && bd !== undefined ? `<span class="bd">${bd}</span>` : ''}</div>`;
   }
 
   function slotBox(slot, label) {
     const it = inv.equip[slot];
-    const on = sel && sel.src === 'equip' && sel.slot === slot ? ' sel' : '';
-    return `<div class="box${on}" data-equip="${slot}">${it ? `${nameHtml(it)}<small>${label} · ${sub(it)}</small>`
-      : `<span class="dim">${label}: empty</span>`}</div>`;
+    const on = sel && sel.src === 'equip' && sel.slot === slot ? 'sel' : '';
+    const tile = it ? tileHtml(it, `data-equip="${slot}"`, { cls: on }) : `<div class="tile empty ${on}" data-equip="${slot}" title="${label}: empty">${Icons.slot(slot)}</div>`;
+    return `<div class="eslot ${slot}">${tile}<span class="lbl">${label}</span></div>`;
   }
 
   const SLOTTABLE = ['weapon', 'potion', 'wand', 'food', 'rage', 'rechargewand'];
   const hogOf = () => [inv.equip.weapon, ...inv.pack].find(i => i && i.type === 'weapon' && i.base === 'spear');
 
+  // The right-hand panel: the hovered item if there is one, else the selected one. Only the selected item shows its buttons
+  // (every button acts on the selection), so a hover that is not the selection says so instead.
+  function detailHtml() {
+    const hovIt = entryItem(hov), selIt = selected();
+    const it = hovIt || selIt;
+    if (!it) return `<div class="dscroll"><div class="empty">${Icons.svg('bag')}<div>Hover an item to preview it.<br>Click it to select it.</div></div></div>`;
+    const src = hovIt ? hov : sel, fromPack = src.src === 'pack', isSel = it === selIt;
+    const lines = itemLines(it).map(l => `<li>${l}</li>`).join('');
+    const btn = (a, l, cls = '') => `<button data-act="${a}"${cls ? ` class="${cls}"` : ''}>${l}</button>`;
+    let acts = '';
+    if (isSel) {
+      let main = '', rest = '';
+      if (fromPack) {
+        if (it.type === 'weapon' || it.type === 'armor' || it.type === 'shield') main += btn('equip', 'Equip', 'primary');
+        if (it.type === 'potion') main += btn('drink', 'Drink', 'primary');
+        if (it.type === 'food') main += btn('eat', 'Eat', 'primary');
+        if (it.type === 'rage') main += btn('play', 'Play it', 'primary');
+        if (it.type === 'rechargewand') {                                            // pick which wand to recharge (upgrades)
+          const wands = [inv.equip.weapon, ...inv.pack].filter(rechargeable);
+          main += wands.length ? wands.map(wd => btn('rech' + wd.id, `Recharge ${itemName(wd)} (${isLimp(wd) ? 'LIMP' : wd.charges + '/' + chargeMax(wd)})`)).join('') : '<span class="dim">You have no wand or spear to recharge.</span>';
+        }
+        const hog = hogOf();
+        if (hog && hog !== it && sacrificable(it) && hog.charges < WSTATS.spear.kills) main += btn('feed', `Sacrifice to Ian's Hog (+${SACRIFICE_GAIN[it.tier]})`);   // not offered when it is already full
+        if (SLOTTABLE.includes(it.type)) rest += `<span class="qchips"><span class="lbl">Quickslot</span>${[0, 1, 2, 3].map(i => `<button class="chipb${inv.quick[i] === it.id ? ' on' : ''}" data-act="q${i}" title="Put on quickslot ${i + 1}">${i + 1}</button>`).join('')}</span>`;
+        if (it.type !== 'key') rest += btn('drop', 'Drop', 'danger');
+      } else if (it.type === 'armor' || it.type === 'shield') main += btn('unequip', 'Unequip');
+      else main += '<span class="dim">Equipped. Equip another from the pack to swap.</span>';
+      acts = `<div class="acts">${main}${rest}</div>`;
+    } else acts = '<div class="acts"><span class="hint">Click to select it and see what you can do.</span></div>';
+    const lore = itemLore(it);
+    return `<div class="dscroll"><div class="dhead"><div class="dicon" style="--rc:${colorOf(it)}">${itemIcon(it) || Icons.of(it)}</div>
+        <div><div class="nm">${nameHtml(it)}</div><div class="sub">${sub(it)}${fromPack ? '' : ' · equipped'}</div></div></div>
+      ${lore ? `<div class="lore">"${lore}"</div>` : ''}${fromPack ? compare(it) : ''}<ul class="stats">${lines}</ul></div>${acts}`;
+  }
+
   // Level, stat points and skills, and what the floor is asking of you.
   function charHtml() {
     const need = prog.level >= PROG.maxLevel ? 0 : xpNeed(prog.level);
-    const row = (kind, d, have, max, can) => `<div class="row"><span><b>${d.name}</b> <span class="dim">${d.desc}</span></span>
-      <span>${have}${max ? ' / ' + max : ''} <button data-act="up:${kind}:${d.id}" style="min-width:34px"${can ? '' : ' disabled class="dim"'}>+</button></span></div>`;
-    return `<div class="note">${invNote || (prog.pts || prog.skp ? 'Points are spent for good.' : 'Kill things and finish encounters to level up.')}</div>
-      <div class="sum">Level ${prog.level}${need ? ` · ${Math.floor(prog.xp)} / ${need} XP` : ' (maximum)'} · Food ${Math.round(hunger.v)} / 100 (${hunger.stage}) · HP ${Math.ceil(inv.hp)} / ${inv.maxHp}</div>
-      <h3>Stats · ${prog.pts} point${prog.pts === 1 ? '' : 's'} to spend</h3>
-      ${STATS.map(d => row('stat', d, prog.stat[d.id], 0, prog.pts > 0)).join('')}
-      <h3>Skills · ${prog.skp} point${prog.skp === 1 ? '' : 's'} to spend</h3>
-      ${SKILLS.map(d => row('skill', d, prog.skill[d.id], d.max, prog.skp > 0 && prog.skill[d.id] < d.max)).join('')}`;
+    const card = (kind, d, have, max, can) => {
+      const n = max || Math.max(10, Math.ceil((have + 1) / 5) * 5);
+      const bar = `<div class="bar${max ? ' pips' : ''}">${Array.from({ length: n }, (_, i) => `<i${i < have ? ' class="on"' : ''}></i>`).join('')}</div>`;
+      const why = can ? `Spend a point on ${d.name}` : kind === 'skill' && max && have >= max ? 'Fully trained' : 'No points to spend';
+      return `<div class="ccard"><span class="nm">${d.name}</span><span class="val">${have}${max ? `<small> / ${max}</small>` : ''}</span><span class="ds">${d.desc}</span>${bar}
+        <button class="plus" data-act="up:${kind}:${d.id}" title="${why}" aria-label="${why}"${can ? '' : ' disabled'}>+</button></div>`;
+    };
+    const left = prog.pts + prog.skp;
+    const pct = v => Math.max(0, Math.min(100, v * 100)).toFixed(1) + '%';
+    return `<div class="note">${invNote || (left ? 'Points are spent for good.' : 'Kill things and finish encounters to level up.')}</div>
+      <div class="chead">
+        <div class="lvl"><b>${prog.level}</b><span>Level</span></div>
+        <div class="meters">
+          <div class="mrow"><span>XP</span><div class="mbar xp"><i style="width:${pct(need ? prog.xp / need : 1)}"></i></div><em>${need ? `${Math.floor(prog.xp)} / ${need}` : 'Maximum'}</em></div>
+          <div class="mrow"><span>HP</span><div class="mbar hp"><i style="width:${pct(inv.hp / inv.maxHp)}"></i></div><em>${Math.ceil(inv.hp)} / ${inv.maxHp}</em></div>
+          <div class="mrow"><span>Food</span><div class="mbar food"><i style="width:${pct(hunger.v / 100)}"></i></div><em>${Math.round(hunger.v)} · ${hunger.stage}</em></div>
+        </div>
+        <div class="ptsbadge${left ? ' on' : ''}">${left ? `${left} point${left === 1 ? '' : 's'} to spend` : 'No points to spend'}<small>Stats ${prog.pts} · Skills ${prog.skp}</small></div>
+      </div>
+      <h3>Stats</h3><div class="cgrid">${STATS.map(d => card('stat', d, prog.stat[d.id], 0, prog.pts > 0)).join('')}</div>
+      <h3>Skills</h3><div class="cgrid">${SKILLS.map(d => card('skill', d, prog.skill[d.id], d.max, prog.skp > 0 && prog.skill[d.id] < d.max)).join('')}</div>`;
   }
 
-  const invTabs = () => `<div class="tabs"><button data-act="tab:pack" class="${invTab === 'pack' ? 'on' : ''}">Pack</button>
-    <button data-act="tab:char" class="${invTab === 'char' ? 'on' : ''}">Character${prog.pts || prog.skp ? ' •' : ''}</button></div>`;
+  function invHeader(title) {
+    const chip = (icon, text, full, tip = '') => `<span class="chip${full ? ' full' : ''}" title="${tip}">${Icons.svg(icon)}${text}</span>`;
+    return `<div class="hdr"><h1>${title}</h1>
+      <div class="tabbar"><button data-act="tab:pack" class="${invTab === 'pack' ? 'on' : ''}">Pack</button>
+        <button data-act="tab:char" class="${invTab === 'char' ? 'on' : ''}">Character${prog.pts || prog.skp ? '<span class="dot" title="Unspent points"></span>' : ''}</button></div>
+      <span class="sp"></span>
+      <div class="chips">${chip('coin', `<span class="vh">Gold </span>${inv.gold}`, 0, 'Gold')}${chip('arrow', `<span class="vh">Arrows </span>${inv.arrows}/${QUIVER_MAX}`, 0, 'Arrows in the quiver')}${chip('bag', `<span class="vh">Pack </span>${inv.pack.length}/${PACK_MAX}`, inv.pack.length >= PACK_MAX, 'Pack slots used')}</div>
+      <button class="xbtn" data-act="closeInv" title="Close (${keyName(KEYS.inventory)} or Esc)">${Icons.svg('x')} Close <kbd>${keyName(KEYS.inventory)}</kbd></button></div>`;
+  }
 
   function renderInv() {
     const quest = questLine(floor);
-    const closeFoot = `<div class="foot"><span class="dim">${quest}</span><button class="primary" data-act="closeInv">Close (${keyName(KEYS.inventory)})</button></div>`;
+    const old = invPanel.querySelector('.body'), keep = old ? old.scrollTop : 0;
+    const keys = [1, 2, 3, 4].map(n => keyName(KEYS['slot' + n])).join(', ');
+    const foot = `<div class="foot"><div>${quest ? `<div class="quest">${quest}</div>` : ''}<div class="hint">${invTab === 'char' ? 'Stat and skill points are spent for good.' : `Click to select, double-click to equip or use. Quickslot chips 1 to 4 assign an item to ${keys} in play.`}</div></div></div>`;
     if (invTab === 'char') {
-      invPanel.innerHTML = `<div class="win"><h1>${'Character'}</h1><h2>Level ${prog.level}</h2>${invTabs()}<div class="body">${charHtml()}</div>${closeFoot}</div>`;
-      return;
+      invPanel.innerHTML = `<div class="win wide">${invHeader('Pack')}<div class="body">${charHtml()}</div>${foot}</div>`;
+    } else {
+      const slots = inv.quick.map((_, i) => {
+        const it = inv.quickItem(i), key = keyName(KEYS['slot' + (i + 1)]);
+        return `<div class="qslot">${it ? tileHtml(it, `data-quick="${i}"`, { quick: key }) : `<div class="tile empty" data-quick="${i}" title="Quickslot ${i + 1}: empty"><span class="qn">${key}</span></div>`}
+          <span class="nm"${it ? ` title="${esc(itemName(it))}"` : ''}>${it ? esc(itemName(it)) : 'empty'}</span></div>`;
+      }).join('');
+      const grid = Array.from({ length: PACK_MAX }, (_, i) => {
+        const it = inv.pack[i];
+        if (!it) return '<div class="tile empty"></div>';
+        const q = inv.quick.indexOf(it.id);
+        return tileHtml(it, `data-pack="${it.id}"`, { cls: sel && sel.src === 'pack' && sel.id === it.id ? 'sel' : '', quick: q >= 0 ? q + 1 : '' });
+      }).join('');
+      const bars = [['head', 'Head'], ['body', 'Body'], ['legs', 'Legs']].map(([z, l]) => { const r = inv.armorRed(z);
+        return `<div class="abar"><span>${l}</span><i><b style="width:${Math.min(100, r / 0.6 * 100).toFixed(0)}%"></b></i><em>${Math.round(r * 100)}%</em></div>`; }).join('');
+      const buffs = Object.entries(inv.buffs).map(([k, t]) => `${k} ${Math.ceil(t)}s`).join(', ');
+      invPanel.innerHTML = `<div class="win wide">${invHeader('Pack')}
+        <div class="body fit"><div class="inv3">
+          <div><h3>Equipped</h3><div class="doll">${slotBox('helmet', 'Helmet')}${slotBox('weapon', 'Weapon')}${slotBox('chest', 'Chest')}${slotBox('offhand', 'Off-hand')}${slotBox('boots', 'Boots')}</div>
+            <div class="armor">${bars}<div class="small">Armour noise +${inv.armorNoise()} m${buffs ? ` · Active: ${buffs}` : ''}</div></div></div>
+          <div><h3>Backpack</h3><div class="pack">${grid}</div></div>
+          <div class="dcol"><h3>Details</h3><div class="detail">${detailHtml()}</div></div>
+        </div>
+        <div class="qbar"><span class="qlbl">Quickslots</span>${slots}</div></div>
+        ${invNote ? `<div class="note" style="margin:8px 0 0"><b>${esc(invNote)}</b></div>` : ''}${foot}</div>`;
     }
-    const slots = inv.quick.map((_, i) => {
-      const it = inv.quickItem(i);
-      return `<div class="box" data-quick="${i}" style="box-shadow:inset 0 0 0 1px ${it ? itemColor(it) : '#ffffff22'}">
-        <small>Slot ${i + 1}</small>${it ? nameHtml(it) : '<span class="dim">empty</span>'}</div>`;
-    }).join('');
-    const grid = Array.from({ length: PACK_MAX }, (_, i) => {
-      const it = inv.pack[i];
-      if (!it) return '<div class="box empty"></div>';
-      const on = sel && sel.src === 'pack' && sel.id === it.id ? ' sel' : '';
-      const q = inv.quick.indexOf(it.id);
-      return `<div class="box${on}" data-pack="${it.id}" style="box-shadow:inset 0 0 0 1px ${itemColor(it)}55">
-        ${nameHtml(it)}<small>${sub(it)}${q >= 0 ? ` · slot ${q + 1}` : ''}</small></div>`;
-    }).join('');
-
-    const it = selected();
-    let detail = '<span class="dim">Select an item.</span>';
-    if (it) {
-      const fromPack = sel.src === 'pack';
-      const lines = itemLines(it).map(l => `<li>${l}</li>`).join('');
-      const btn = (a, l) => `<button data-act="${a}">${l}</button>`;
-      let buttons = '';
-      if (fromPack) {
-        if (it.type === 'weapon' || it.type === 'armor') buttons += btn('equip', 'Equip');
-        if (it.type === 'shield') buttons += btn('equip', 'Equip');
-        if (it.type === 'potion') buttons += btn('drink', 'Drink');
-        if (it.type === 'food') buttons += btn('eat', 'Eat');
-        if (it.type === 'rechargewand') buttons += btn('recharge', 'Use');
-        const hog = hogOf();
-        if (hog && hog !== it && sacrificable(it)) buttons += btn('feed', "Feed to Ian's Hog");
-        if (SLOTTABLE.includes(it.type)) buttons += [0, 1, 2, 3].map(i => btn('q' + i, `→ ${i + 1}`)).join('');
-        if (it.type !== 'key') buttons += btn('drop', 'Drop');
-      } else if (it.type === 'armor' || it.type === 'shield') buttons += btn('unequip', 'Unequip');
-      else buttons += '<span class="dim">Equipped. Equip another from the pack to swap.</span>';
-      detail = `<div class="nm">${nameHtml(it)}</div><div class="dim">${sub(it)}${fromPack ? '' : ' · equipped'}</div>
-        <ul>${lines}</ul>${fromPack && compare(it) ? `<div class="cmp">${compare(it)}</div>` : ''}${buttons}`;
-    }
-    const arm = ['head', 'body', 'legs'].map(z => `${z} ${Math.round(inv.armorRed(z) * 100)}%`).join(', ');
-    const buffs = Object.entries(inv.buffs).map(([k, t]) => `${k} ${Math.ceil(t)}s`).join(', ');
-    invPanel.innerHTML = `<div class="win">
-      <h1>The Pack</h1>
-      ${invTabs()}
-      <h2>Gold ${inv.gold} · Arrows ${inv.arrows}/${QUIVER_MAX} · Stones ${inv.stones}/${STONE_MAX} · ${inv.pack.length}/${PACK_MAX} carried</h2>
-      <div class="body"><div class="cols">
-        <div class="eq"><h3 style="margin-top:0">Equipped</h3>${slotBox('weapon', 'Weapon')}${slotBox('offhand', 'Shield')}${slotBox('helmet', 'Helmet')}${slotBox('chest', 'Chest')}${slotBox('boots', 'Boots')}</div>
-        <div><h3 style="margin-top:0">Backpack</h3><div class="grid">${grid}</div></div>
-        <div><h3 style="margin-top:0">Details</h3><div class="detail">${detail}</div></div>
-      </div>
-      <div class="quick">${slots}</div>
-      <div class="sum">Armour cuts damage: ${arm}. Armour noise +${inv.armorNoise()} m.${buffs ? ' Active: ' + buffs + '.' : ''}${invNote ? '<br><b>' + invNote + '</b>' : ''}</div>
-      <div class="sum dim">Pickups go to the pack only. Put weapons, potions, wands and food on a quickslot with the → buttons, then press ${[1, 2, 3, 4].map(n => keyName(KEYS['slot' + n])).join(', ')} in play.</div>
-      </div>
-      ${closeFoot}
-    </div>`;
+    const nb = invPanel.querySelector('.body'); if (nb) nb.scrollTop = keep;
   }
 
   function invAct(a) {
@@ -319,7 +445,8 @@ const Screens = (() => {
     if (a.startsWith('up:')) { const [, kind, id] = a.split(':'); spendPoint(kind, id); return; }
     if (!it) return;
     if (a === 'eat') { inv.eatReq = it; sel = null; return closeInv(); }
-    if (a === 'recharge') { invNote = inv.recharge(it); if (!inv.find(it.id)) sel = null; }
+    if (a === 'play') { inv.rageReq = it; sel = null; return closeInv(); }
+    else if (/^rech\d+$/.test(a)) { const tgt = [inv.equip.weapon, ...inv.pack].find(i => i && i.id === +a.slice(4)); invNote = inv.recharge(it, tgt); if (!inv.find(it.id)) sel = null; }
     else if (a === 'feed') { invNote = inv.sacrifice(hogOf(), it); if (!inv.find(it.id)) sel = null; }
     else if (a === 'equip') { inv.equipItem(it); sel = { src: 'equip', slot: it.type === 'weapon' ? 'weapon' : it.slot }; }
     else if (a === 'unequip') { if (inv.unequip(sel.slot)) sel = null; else invNote = 'Pack is full.'; }
@@ -332,7 +459,7 @@ const Screens = (() => {
   function openPause(which) {
     if (which) tab = which;
     if (state === 'play') { state = 'menu'; try { document.exitPointerLock(); } catch (e) {} cb.want = false; cb.press = false; player.keys = {}; }
-    listening = null; note = ''; openedAt = performance.now();
+    listening = null; note = ''; armAbandon = false; openedAt = performance.now();
     renderPause();
     startPanel.classList.remove('on');
     pausePanel.classList.add('on');
@@ -348,7 +475,7 @@ const Screens = (() => {
     state = 'inv';
     try { document.exitPointerLock(); } catch (e) {}
     cb.want = false; cb.press = false; player.keys = {};
-    sel = null; invNote = '';
+    sel = null; invNote = ''; hov = null;
     renderInv();
     invPanel.classList.add('on');
   }
@@ -384,8 +511,12 @@ const Screens = (() => {
   // ---- clicks ------------------------------------------------------------
   pausePanel.addEventListener('click', e => {
     if (performance.now() - lastAssign < 220) return;
+    const cd = e.target.closest('.card.long');                                      // a cut-off codex card opens and closes in place (no re-render)
+    if (cd && !e.target.closest('[data-act]')) { const o = cd.classList.toggle('open'); cd.setAttribute('aria-expanded', o); return; }
     const t = e.target.closest('[data-tab],[data-g],[data-bind],[data-act],[data-q],[data-t],[data-snd]');
     if (!t) return;
+    if (t.dataset.act === 'copySeed') { try { navigator.clipboard.writeText(String(runSeed)); t.lastChild.textContent = ' Copied'; } catch (x) { t.lastChild.textContent = ' Seed is shown above'; } return; }   // (the end screen shares this panel: no re-render)
+    if (t.dataset.act !== 'abandon') armAbandon = false;
     if (t.dataset.tab) { tab = t.dataset.tab; listening = null; note = ''; }
     else if (t.dataset.g) gtab = t.dataset.g;
     else if (t.dataset.bind) { listening = t.dataset.bind; note = ''; }
@@ -398,21 +529,41 @@ const Screens = (() => {
     else if (t.dataset.snd === 'mute') { Sfx.setMuted(!Sfx.muted); Sfx.unlock(); }
     else if (t.dataset.act === 'resetKeys') { Object.assign(KEYS, DEFAULT_KEYS); saveKeys(); note = 'Controls reset.'; startKeys(); }
     else if (t.dataset.act === 'resume') return closePause();
-    else if (t.dataset.act === 'abandon') { location.search = '?seed=' + ((Math.random() * 4294967296) >>> 0); return; }
+    else if (t.dataset.act === 'abandon') { if (!armAbandon) { armAbandon = true; note = ''; } else { location.search = '?seed=' + ((Math.random() * 4294967296) >>> 0); return; } }   // two clicks: the first only asks
     renderPause();
   });
   pausePanel.addEventListener('input', e => {
-    if (e.target.id === 'sFov') { settings.fov = +e.target.value; stage.applyQuality(); }
-    else if (e.target.id === 'sSens') { settings.sensitivity = +e.target.value; }
-    else if (e.target.id === 'sVol') { Sfx.setVolume(+e.target.value); Sfx.unlock();
-      const l = e.target.previousElementSibling; if (l) l.innerHTML = `Volume <b class="dim">${Math.round(Sfx.volume * 100)}%</b>`; return; }
+    const id = e.target.id, r = e.target;
+    if (id === 'cxq') { cxq = r.value; filterCodex(); return; }
+    let txt;
+    if (id === 'sFov') { settings.fov = +r.value; stage.applyQuality(); txt = settings.fov + '°'; }
+    else if (id === 'sSens') { settings.sensitivity = +r.value; txt = settings.sensitivity.toFixed(2) + '×'; }
+    else if (id === 'sVol') { Sfx.setVolume(+r.value); Sfx.unlock(); txt = Math.round(Sfx.volume * 100) + '%'; }
     else return;
-    saveSettings();
-    const lbl = e.target.previousElementSibling;
-    if (lbl) lbl.innerHTML = e.target.id === 'sFov'
-      ? `Field of view <b class="dim">${settings.fov}°</b>` : `Mouse sensitivity <b class="dim">${settings.sensitivity.toFixed(2)}×</b>`;
+    if (id !== 'sVol') saveSettings();
+    r.style.setProperty('--p', ((r.value - r.min) / (r.max - r.min) * 100).toFixed(1) + '%');
+    const v = el(id + 'V'); if (v) v.textContent = txt;
   });
-
+  pausePanel.addEventListener('keydown', e => {
+    if (e.target.id === 'cxq') { if (e.key === 'Escape' && cxq) { e.preventDefault(); e.stopPropagation(); cxq = ''; e.target.value = ''; filterCodex(); } else if (e.key !== 'Escape') e.stopPropagation(); return; }   // typing must not move the player; Esc clears the box first, then closes
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.classList && e.target.classList.contains('card') && e.target.classList.contains('long')) { e.preventDefault(); e.target.click(); }
+  });
+  pausePanel.addEventListener('keyup', e => { if (e.target.id === 'cxq') e.stopPropagation(); });
+  const invSyncSel = () => {
+    for (const x of invPanel.querySelectorAll('.tile.sel')) x.classList.remove('sel');
+    const s = sel && invPanel.querySelector(sel.src === 'pack' ? `[data-pack="${sel.id}"]` : `[data-equip="${sel.slot}"]`); if (s) s.classList.add('sel');
+    invRefreshDetail();
+  };
+  const invRefreshDetail = () => { const d = invPanel.querySelector('.detail'); if (d) d.innerHTML = detailHtml(); };
+  const tileKey = t => !t ? null : t.dataset.pack ? { src: 'pack', id: +t.dataset.pack } : t.dataset.equip ? { src: 'equip', slot: t.dataset.equip }
+    : t.dataset.quick !== undefined ? (q => q ? { src: 'pack', id: q.id } : null)(inv.quickItem(+t.dataset.quick)) : null;
+  const sameKey = (a, b) => a === b || (a && b && a.src === b.src && a.id === b.id && a.slot === b.slot);
+  invPanel.addEventListener('mouseover', e => {                                       // hover previews an item in the details panel
+    const k = tileKey(e.target.closest && e.target.closest('[data-pack],[data-equip],[data-quick]'));
+    if (sameKey(k, hov)) return;
+    hov = k; invRefreshDetail();
+  });
+  invPanel.addEventListener('mouseleave', () => { if (hov) { hov = null; invRefreshDetail(); } });
   invPanel.addEventListener('click', e => {
     const t = e.target.closest('[data-act],[data-pack],[data-equip],[data-quick]');
     if (!t) return;
@@ -420,6 +571,19 @@ const Screens = (() => {
     else if (t.dataset.pack) sel = { src: 'pack', id: +t.dataset.pack };
     else if (t.dataset.equip) sel = { src: 'equip', slot: t.dataset.equip };
     else if (t.dataset.quick) { const q = inv.quickItem(+t.dataset.quick); if (q) sel = { src: 'pack', id: q.id }; }
+    if (!t.dataset.act) return invSyncSel();                                         // picking a tile changes only the highlight and the details, so a double-click still lands on the same element
+    if (invPanel.classList.contains('on')) renderInv();
+  });
+  // Double-click: equip or use the item (a worn armour piece or shield comes off). Wands and the recharge wand go to the first free quickslot.
+  invPanel.addEventListener('dblclick', e => {
+    const t = e.target.closest('[data-pack],[data-equip]'), it = t && selected();
+    if (!it) return;
+    if (t.dataset.equip) { if (it.type === 'armor' || it.type === 'shield') invAct('unequip'); }
+    else {
+      const a = { weapon: 'equip', armor: 'equip', shield: 'equip', potion: 'drink', food: 'eat', rage: 'play' }[it.type];
+      if (a) invAct(a);
+      else if (SLOTTABLE.includes(it.type)) { const free = inv.quick.findIndex((_, i) => !inv.quickItem(i)); if (free >= 0) { invNote = ''; inv.assignQuick(free, it); } }
+    }
     if (invPanel.classList.contains('on')) renderInv();
   });
 
@@ -452,7 +616,7 @@ const Screens = (() => {
     collect = [];
     try { itemCards(); foodCards(); wandCards(); statusCards(); equipCards(); enemyCards(); bossCards(); return collect; } finally { collect = null; }
   }
-  return { init, openPause, closePause, openInv, closeInv, renderInv, renderPause, allCards };
+  return { init, openPause, closePause, openInv, closeInv, renderInv, renderPause, allCards, tileHtml, colorOf, endHtml, iconHtml: it => itemIcon(it, true) || Icons.of(it) };
 })();
 
 // ============================================================================
@@ -466,9 +630,11 @@ const coopMenu = (() => {
   const root = el('coop');
   const q = s => root.querySelector(s), r = n => q(`[data-r="${n}"]`), pane = n => q(`[data-p="${n}"]`);
   const agree = el('coopOk'), netBtns = ['host', 'join', 'mhost', 'mjoin'].map(a => q(`[data-a="${a}"]`));
-  const say = t => { r('status').textContent = t; };
+  const bar = q('.statusbar');
+  // the status line: a spinner while something is happening, a green dot when connected or copied, a red one on a problem
+  const say = t => { r('status').textContent = t; bar.dataset.k = !t ? '' : /^Problem/i.test(t) ? 'bad' : /^(Connected|Copied)/i.test(t) ? 'ok' : /^(Press Ctrl|Tick the)/i.test(t) ? '' : 'busy'; bar.style.display = t ? '' : 'none'; };
   const show = n => { for (const p of ['pick', 'room', 'mhost', 'mjoin', 'lobby']) pane(p).style.display = p === n ? 'block' : 'none'; };
-  const syncAgree = () => { for (const b of netBtns) b.disabled = !agree.checked; };
+  const syncAgree = () => { for (const b of netBtns) b.disabled = !agree.checked; root.classList.toggle('agreed', agree.checked); };
   agree.addEventListener('change', syncAgree);
   for (const ta of root.querySelectorAll('textarea, input')) { ta.addEventListener('keydown', e => e.stopPropagation()); ta.addEventListener('keyup', e => e.stopPropagation()); }   // typing must not move the player
   root.addEventListener('click', e => e.stopPropagation());
@@ -476,7 +642,7 @@ const coopMenu = (() => {
   const fail = e => say('Problem: ' + (e && e.message || e));
   let attempt = 0;                                                                // a cancelled or replaced try must not write over the new one
   const room = (start, done) => { const n = ++attempt; coopS.onStatus = say; start().then(v => { if (n === attempt && done) done(v); }, e => { if (n === attempt) { show('pick'); fail(e); } }); };
-  const allowed = () => { if (agree.checked) return true; say('Tick the box above first: it says what Co-op connects to.'); return false; };
+  const allowed = () => { if (agree.checked) return true; say('Tick the "I understand" box first: the notice says what Co-op connects to.'); return false; };
   r('roomIn').addEventListener('keydown', e => { if (e.key === 'Enter') act.join(); });
   const act = {
     close() { root.classList.remove('on'); if (!coop.on) { attempt++; coop.leave(); } },   // closing before a partner is connected cancels

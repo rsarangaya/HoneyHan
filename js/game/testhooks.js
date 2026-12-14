@@ -53,7 +53,7 @@
     derive(prog, TUNE, PD); STAMINA_MAX = PD.stamMax;
     Object.assign(cb, { stamina: STAMINA_MAX, delay: 0, atk: null, press: false, want: false, block: false, blockT: 0, canSprint: true,
       draw: null, eat: null, zap: null, bashCd: 0, bash: 0, bashSlow: false, rageCd: 0, limpMsg: 0, exhT: 0, dashReq: false, dashCd: 0, iframe: 0, dash: { n: PD.dashMax, t: 0 } });
-    gameT = 0; knock.m = 0; search = null; inSafe = false; pending.length = 0; rings.length = 0; stonesInFlight.length = 0;
+    gameT = 0; knock.m = 0; search = null; inSafe = false; pending.length = 0; rings.length = 0;
     gameRng = makeRng(seed);
     startFloor(1);
     play();

@@ -69,7 +69,6 @@ const TUNE = {
   callRadius: 13,       // metres a shout carries to the rest of the squad
   corpseAlarm: 7,       // metres: a guard that walks this close to a body raises the alarm
   memory: 25,           // seconds a guard stays jumpy after losing you
-  stoneNoise: 9,        // metres a thrown stone is heard: the lure's whole point
 };
 
 // dmg: base damage. dur: swing time. hitAt: fraction of the swing where the hit lands.

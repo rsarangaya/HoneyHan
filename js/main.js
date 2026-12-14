@@ -82,7 +82,7 @@ const cb = { stamina: STAMINA_MAX, delay: 0, atk: null, press: false, want: fals
 let inSafe = false;               // inside the opened safe room: nothing hurts, nothing drains
 let pulse = 0;
 const loud = r => { pulse = Math.max(pulse, r); };
-const pending = [], rings = [], stonesInFlight = [];
+const pending = [], rings = [];
 const spend = n => { cb.stamina = Math.max(0, cb.stamina - n); cb.delay = PD.stamDelay; };
 const wstats = () => weaponStats(inv.equip.weapon);
 const dev = { on: false };
@@ -214,6 +214,8 @@ function generateAndEnter(n, arrive) {
   floor.stageNum = stageNum; floor.floorNum = n;   // what enemy scaling reads (core/combat.js enemyMaxHp)
   floor.depth = effFloor(n);
   WALL_H = floor.boss ? BOSS_WALL_H : 3.8;
+  // The shrine quest's altar is flagged so it is drawn violet (model/props.js) and is not also a plain prayer spot (game/interact.js). upgrades' startFloor.
+  for (const d of floor.decor || []) d.shrine = !!(d.kind === 'altar' && floor.quest && floor.quest.type === 'shrine' && floor.quest.altar.x === d.x && floor.quest.altar.y === d.y);
 
   world = buildWorld(stage, floor, theme);
   stage.scene.add(world.group);
@@ -266,6 +268,7 @@ function floorBanner(n) {
   const final = stageNum === FINAL_STAGE;
   el('floor').textContent = final ? 'The Final Chamber' : `Stage ${stageNum} · Floor ${n} of ${MAX_FLOOR}${n === MAX_FLOOR ? ' — the arena' : ''}`;
   el('theme').textContent = theme.name;
+  el('seed').textContent = `seed ${runSeed}`;
   HUD.objective(floor.boss ? 'Kill whatever is in the middle' : 'Find the stairs down');
 }
 
@@ -370,33 +373,6 @@ function arriveBy(dir) {
   player.vx = player.vz = 0; player.pitch = 0;
   player.yaw = Math.atan2(-nb[0], -nb[1]);
 }
-// ---- throwing stones ------------------------------------------------------
-function throwStone() {
-  if (inv.stones <= 0) return;
-  inv.stones--;
-  const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
-  let d = 0.6;
-  const maxD = 16;
-  while (d < maxD) {
-    const px = player.x + fx * d, pz = player.z + fz * d;
-    if (wallAt(floor, Math.floor(px / TILE), Math.floor(pz / TILE))) break;
-    d += 0.3;
-  }
-  d = Math.max(1.5, d - 0.4);
-  Sfx.play('swing', 0.5);
-  stonesInFlight.push({ x: player.x + fx * d, z: player.z + fz * d, t: d / 18 });
-  HUD.addLog('You throw a stone.', 'info');
-}
-function updateStones(dt) {
-  for (let i = stonesInFlight.length - 1; i >= 0; i--) {
-    const s = stonesInFlight[i];
-    s.t -= dt;
-    if (s.t > 0) continue;
-    stonesInFlight.splice(i, 1);
-    pending.push({ x: s.x, z: s.z, r: 10, src: null });
-    rings.push({ x: s.x, z: s.z, r: 10, t: 0 });
-  }
-}
 
 // ---------------------------------------------------------------------------
 //  The player, once a frame: speed, noise, stamina, upkeep, and whatever the
@@ -468,9 +444,10 @@ function bossDefeated(e) {
   const rng = makeRng((e.seed ^ 0xb055) >>> 0);
   const epic = rollEquipment(effFloor(), rng, {});
   epic.tier = rng() < TUNE.bossLegendary ? 4 : 3;
-  const uniq = epic.tier === 4 ? rollUniqueGear(rng, rng() < 0.5) : null;
+  const uniq = epic.tier === 4 ? rollUniqueGear(rng, rng() < 0.5) : null, bust = rollBust(rng, 0.12);   // draw order as upgrades: epic, tier, unique, Bust, extra piece, gold, Rage
   const left = [uniq || epic, rollEquipment(effFloor(), rng, { boost: 1, minTier: 2 }), { type: 'gold', n: rng.int(120, 200) }];
   if (rng() < 0.25) left.push({ type: 'rage' });
+  if (bust) left.push(bust);
   e.corpseDone = true;                                                // the body goes after DROPS.bodyT s like any other (goneBodies)
   dropAll(left, e, true);                                             // its hoard lies scattered round the body, never evicted
   if (e.final) {                                                      // the last boss: the run ends a moment after it falls (no safe room, no stairs)
@@ -483,6 +460,8 @@ function bossDefeated(e) {
   openSafeDoor();
 }
 
+// The log line for a death the player did not strike (upgrades' frame loop): "The bandit bled out." / "was blown up" / "was beaten down by its own side".
+function deathLine(e) { addLog(e.spec.mini ? `${e.spec.mini.name} ${e.cause}.` : `The ${e.T.name.toLowerCase()} ${e.cause}.`, '#ff6a6a'); }
 function makeCorpse(e, sneak) {
   if (e.corpseDone) return;                                          // a blast can reach an enemy that is already down
   e.corpseDone = true;
@@ -530,11 +509,7 @@ function endRun(won) {
   clearTimeout(winTimer);
   document.exitPointerLock();
   const p = el('pause');
-  p.innerHTML = `<div class="win" style="text-align:center;max-width:520px">
-    <h1>${won ? 'Run complete' : `You died on stage ${stageNum}, floor ${floorNum}`}</h1>
-    <p>${won ? `The Cinder Wyrm is dead. You made it through all ${STAGES} stages and the final chamber.` : 'Click to start a new run.'}</p>
-    <p class="dim" style="font-size:13px">Seed ${runSeed} · ${theme.name}</p>
-    <p><button class="primary" id="againBtn">Start a new run</button></p></div>`;
+  p.innerHTML = Screens.endHtml(won);                                          // the stats screen is built in js/ui/screens.js
   p.classList.add('on');
   el('againBtn').addEventListener('click', () => { location.search = '?seed=' + ((Math.random() * 4294967296) >>> 0); });
 }
@@ -758,7 +733,6 @@ addEventListener('keydown', e => {
   }
   if (state === 'play' && !e.repeat) {
     pressAction(e.code);
-    if (e.code === KEYS.interact && !lookTarget()) throwStone();
   }
   player.keys[e.code] = true;
   if (e.code === 'ControlLeft' || (state === 'play' && e.code === 'Space')) e.preventDefault();
@@ -862,7 +836,7 @@ startFloor(1);
 Screens.init();
 if (params.has('dev')) setDev(true);
 
-let last = performance.now(), frameNo = 0, fpsAcc = 0, fpsN = 0, fps = 0;
+let last = performance.now(), frameNo = 0, fpsAcc = 0, fpsN = 0, fps = 0, fovNow = null, dazeOn = false;
 // The loop is wrapped so that one bad frame cannot end the game. An exception
 // thrown inside a requestAnimationFrame callback skips the reschedule at the
 // bottom, so before this the first error anywhere in the simulation froze the
@@ -914,7 +888,6 @@ function frameBody(now) {
     if (!coop.down) { updateSearch(dt); updateDrops(dt); }
     if (!coop.down) updateCombat(dt);
     updateRespawn(dt);
-    updateStones(dt);
     updateHazards(dt);              // before the shots: updateShots uploads the buffer the bombs are drawn in
     updateShots(dt);
     bossLanesUpdate(dt); bossPuddlesUpdate(dt);     // the pure state of the ice and the ale (core/bossdefs.js); the decals fade on their own clock
@@ -984,6 +957,15 @@ function frameBody(now) {
   }
   camera.position.set(camX, camY, camZ);
   camera.rotation.set(player.pitch, player.yaw, player.roll);
+  // A short FOV kick while dashing, eased in and out (upgrades); the base is the player's own FOV setting.
+  { const fk = player.dashS.t > 0 ? 1 : 0, fovT = settings.fov + TUNE.dashFov * fk;
+    if (fovNow === null) fovNow = settings.fov;
+    if (fovNow !== fovT) { fovNow += (fovT - fovNow) * (1 - Math.exp(-(fk ? 30 : 10) * dt)); if (Math.abs(fovT - fovNow) < 0.02) fovNow = fovT; }
+    if (camera.fov !== fovNow) { camera.fov = fovNow; camera.updateProjectionMatrix(); } }
+  // Daze: the picture blurs (CSS filter on the canvas) and the camera sways.
+  const dazed = pst.has('daze');
+  if (dazed !== dazeOn) { dazeOn = dazed; canvas.style.filter = dazed ? 'blur(2.5px)' : ''; }
+  if (dazed) camera.rotation.z += Math.sin(now / 180) * 0.035;
   if (shake.t > 0) {
     shake.t = Math.max(0, shake.t - dt);
     const s = shake.mag * (shake.t / shake.dur) ** 1.5;

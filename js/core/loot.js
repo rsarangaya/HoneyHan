@@ -4,7 +4,6 @@ const QUIVER_MAX = 25;
 const SWAP_TIME = 0.5;
 const PACK_MAX = 20;
 const POTION_HEAL = 40;
-const STONE_MAX = 8;
 
 // ---- tiers: every weapon and armor piece has one. The multiplier scales damage or protection ----
 const TIERS = [
@@ -148,7 +147,6 @@ function makeItem(d) {
     case 'shield': return { id, type: 'shield', slot: 'offhand', tier: d.tier };
     case 'food':   return { id, type: 'food', kind: d.kind, n: d.n || 1 };
     case 'lockpick': return { id, type: 'lockpick', n: d.n || 1 };
-    case 'stones': return { id, type: 'stones', n: d.n || 1 };
   }
 }
 
@@ -163,7 +161,6 @@ function itemName(it) {
   if (it.type === 'potion') return POTIONS[it.kind].name;
   if (it.type === 'food') return FOOD[it.kind].name;
   if (it.type === 'lockpick') return 'Lockpick';
-  if (it.type === 'stones') return 'Throwing Stones';
   return it.label;
 }
 const itemColor = it => it.type === 'wand' ? (WANDS[it.kind].legendary ? TIERS[4].color : WANDS[it.kind].color) : it.type === 'rechargewand' ? '#7fe8d8' : it.type === 'potion' ? POTIONS[it.kind].color : it.type === 'food' ? FOOD[it.kind].color : it.type === 'key' ? '#e8c860' : it.type === 'lockpick' ? '#c8ccd4' : TIERS[it.tier].color;
@@ -172,7 +169,7 @@ const tierName = it => it.tier === undefined ? '' : TIERS[it.tier].name;
 // weapon are tinted per vertex, so they never need a material of their own.
 const itemHex = it => it.type === 'wand' ? (WANDS[it.kind].legendary ? TIERS[4].hex : (WANDS[it.kind].hex || 0x7fe8d8))
   : it.type === 'rechargewand' ? 0x7fe8d8 : it.type === 'potion' ? POTIONS[it.kind].hex : it.type === 'food' ? FOOD[it.kind].hex
-  : it.type === 'key' ? 0xe8c860 : it.type === 'lockpick' ? 0xc8ccd4 : it.type === 'stones' ? 0x9a9690
+  : it.type === 'key' ? 0xe8c860 : it.type === 'lockpick' ? 0xc8ccd4
   : it.type === 'gold' ? 0xe8c860 : it.type === 'arrows' ? 0xa88a5a : TIERS[it.tier === undefined ? 0 : it.tier].hex;
 
 // ---- glossary ---------------------------------------------------------------
@@ -371,13 +368,11 @@ function rollLootBase(kind, floorNum, rng, bonus, gear, type, tier) {
   } else if (kind === 'crate') {
     out.push({ type: 'gold', n: rng.int(6, 18) + floorNum * 2 });
     if (rng() < 0.5) out.push({ type: 'arrows', n: rng.int(3, 6) });
-    if (rng() < 0.35) out.push({ type: 'stones', n: rng.int(1, 3) });
     if (rng() < 0.25) out.push({ type: 'food', kind: rollFoodKind(rng), n: 1 });
     if (rng() < 0.2) out.push(rollEquipment(floorNum, rng));
   } else {   // barrel, rubble: smaller and less certain, the search time is the cost
     if (rng() < 0.45) out.push({ type: 'arrows', n: rng.int(2, 4) });
     if (rng() < 0.4) out.push({ type: 'gold', n: rng.int(2, 6) });
-    if (rng() < 0.35) out.push({ type: 'stones', n: rng.int(1, 3) });
     if (rng() < 0.1) out.push(potion());
     if (rng() < (kind === 'barrel' ? 0.04 : 0.02)) out.push({ type: 'food', kind: rollFoodKind(rng), n: 1 });
     if (kind === 'rubble' && rng() < 0.06) out.push(rollEquipment(floorNum, rng, { kind: 'weapon' }));
@@ -390,7 +385,6 @@ class Inventory {
   constructor() {
     this.hp = 100; this.maxHp = 100;
     this.gold = 0; this.arrows = 0;
-    this.stones = 3;                                      // thrown to pull a guard off his route: the one stealth verb that is not hiding
     this.pack = [];                                       // items, up to PACK_MAX
     this.equip = { weapon: makeItem({ type: 'weapon', base: 'sword', tier: 0 }), helmet: null, chest: null, boots: null, offhand: null };
     this.quick = [null, null, null, null];                // item ids; the item stays in the pack (or is the old weapon after a swap)
@@ -417,11 +411,6 @@ class Inventory {
       const got = Math.min(d.n, QUIVER_MAX - this.arrows);
       if (got <= 0) return null;
       this.arrows += got; return `${got} arrows`;
-    }
-    if (d.type === 'stones') {
-      const got = Math.min(d.n, STONE_MAX - this.stones);
-      if (got <= 0) return null;
-      this.stones += got; return `${got} throwing stone${got > 1 ? 's' : ''}`;
     }
     if (d.type === 'potion' || d.type === 'food' || d.type === 'lockpick') {   // these stack
       const s = this.pack.find(i => i.type === d.type && i.kind === d.kind);

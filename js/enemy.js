@@ -205,7 +205,7 @@ class Enemy {
     this.aware = 0; this.confidence = 0;
     this.belief = null;                 // where this guard thinks you are
     this.path = []; this.pk = ''; this.rp = 0;
-    this.wait = spec.pause || 0; this.lookT = 0; this.lostT = 0; this.atkCd = 0; this.walkT = 0; this.stuckT = 0; this.slideSide = 1;   // pause: the generator's opening wait at the first waypoint
+    this.wait = spec.pause || 0; this.lookT = 0; this.lookBase = 0; this.lostT = 0; this.atkCd = 0; this.walkT = 0; this.stuckT = 0; this.slideSide = 1;   // pause: the generator's opening wait at the first waypoint
     this.searchSpots = []; this.searchT = 0;
     this.handlerRef = null;             // a wolf's goblin handler (linkHandlers in core/enemytypes.js, called from main.js)
     this.healCd = 3; this.healFx = 0; this.cast = null; this.castTarget = null;   // shaman: heals wounded allies
@@ -271,7 +271,7 @@ class Enemy {
     this.r = T.r;
     this.stun = 0; this.hitT = 0;
     this.winding = false; this.windT = 0; this.zone = 'body';
-    this.dead = false; this.deadT = 0; this.looted = false;
+    this.dead = false; this.deadT = 0; this.looted = false; this.cause = 'died';   // cause: the log line for a death the player did not strike (deathLine, main.js)
 
     // wands, quests and the thief (js/game/actors.js)
     this.spec = spec; this.sleepT = 0; this.rageT = 0; this.rageFrom = null; this.rageTarget = null;
@@ -307,9 +307,10 @@ class Enemy {
     const piece = (slot, chance) => (!T.noGear && rg() < chance)
       ? { type: 'armor', slot, cls: weighted(rg, [50, 35, 15]), tier: tierOf() } : null;
     const heavy = slot => ({ type: 'armor', slot, cls: 2, tier: 2 });
-    const helmet = this.boss ? heavy('helmet') : piece('helmet', 0.4);
-    const vest = this.boss ? heavy('chest') : piece('chest', 0.4);
-    const boots = this.boss ? heavy('boots') : piece('boots', 0.35);
+    const plate = this.boss || T.heavy;     // upgrades: the boss, captains, ice knights and the wanted guard wear full plate (Rare), as the type table says (heavy)
+    const helmet = plate ? heavy('helmet') : piece('helmet', 0.4);
+    const vest = plate ? heavy('chest') : piece('chest', 0.4);
+    const boots = plate ? heavy('boots') : piece('boots', 0.35);
     const hood = !helmet && rg() < 0.4;
     const kind = this.boss ? 'mace' : (T.weapon || rg.pick(['dagger', 'sword', 'mace']));
     const weapon = { type: 'weapon', base: kind, tier: this.boss ? 3 : tierOf() };
@@ -458,7 +459,10 @@ class Enemy {
     const blade = rgb(weapon.tier >= 2 ? TIERS[weapon.tier].hex : 0x8a8e96);
     const bst = weapon.tier >= 2 ? st.gold : st.steel;
     const hx = 0.38;
-    if (kind === 'mace') {
+    if (this.spec.avatar) {   // co-op partner: no baked blade; what it holds is drawn on spare bones 8-22 (js/model/creatures.js buildHeld, writeHeld below)
+      this.held = true; this.hs = { block: 0, low: 0, draw: 0 }; this.heldIn = null;
+      buildHeld(b, st); b.bone_(6);
+    } else if (kind === 'mace') {
       b.box(0.07, 0.6, 0.07, st.leather, rgb(0x4a3018), hx, 0.46, -0.04);
       b.box(0.17, 0.2, 0.17, bst, blade, hx, 0.16, -0.04);
       for (let i = 0; i < 3; i++) b.box(0.05, 0.05, 0.05, st.steel, metal, hx + (i - 1) * 0.07, 0.18, -0.13);
@@ -710,7 +714,7 @@ class Enemy {
     this.walkT += step * 5;
     return Math.hypot(tx - this.x, tz - this.z);
   }
-  faceMove(dx, dz, dt) { this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), TUNE.enemyTurnAlert * dt); }   // walking and chasing turn at upgrades' one guard rate (12 rad/s); wind-up and charge telegraphs stay slower
+  faceMove(dx, dz, dt) { this.yaw = turnToward(this.yaw, Math.atan2(-dx, -dz), TUNE.enemyTurnAlert * dt); this.lookT = 0; }   // walking and chasing turn at upgrades' one guard rate (12 rad/s); wind-up and charge telegraphs stay slower
 
   // Every one of these is the base number times the type's own multiplier, so
   // a wolf is fast and short-reaching and a brute is slow and heavy without a
@@ -748,7 +752,8 @@ class Enemy {
   // hit-zone maths divides by.
   get scaleK() { return this.scale; }
 
-  lookAround(dt) { this.lookT += dt; this.yaw += Math.cos(this.lookT * 2.0) * 1.5 * dt; }
+  // A sweep of the head at the one guard turn rate (upgrades' lookAround): the sweep is centred on the yaw it started from (lookT 0), and walking resets it (faceMove).
+  lookAround(dt) { if (this.lookT === 0) this.lookBase = this.yaw; this.lookT += dt; this.yaw = turnToward(this.yaw, this.lookBase + Math.sin(this.lookT * 2.2) * 0.65, TUNE.enemyTurnAlert * dt); }
 
   // The Frozen Chapel's footprints (main.js: floor.prints, a ring of 8 with ids that count up). A guard that is not alerted and can see a print newer than the
   // last one it followed, within pt.printSight metres and pt.printAge seconds old, turns suspicious and heads for it (and on to the next, newer one).
@@ -807,7 +812,7 @@ class Enemy {
     const dot = this.st.update(dt);
     if (dot > 0 && !this.dead) {
       this.hp -= dot;
-      if (this.hp <= 0) { this.dead = true; this.winding = false; if (this.onDot) this.onDot(this); this.sync(dt); return null; }
+      if (this.hp <= 0) { this.dead = true; this.winding = false; if (this.st.has('bleed')) this.cause = 'bled out'; if (this.onDot) this.onDot(this); this.sync(dt); return null; }
     }
     if (this.st.has('stun') || this.st.has('freeze')) { this.winding = false; this.stun = Math.max(this.stun, dt); }
 
@@ -1090,6 +1095,12 @@ class Enemy {
     m.position.set(this.x, this.boss ? this.alt || 0 : 0, this.z);   // alt: a flying boss's height
     m.rotation.y = this.yaw;
 
+    if (this.dead && this.rig === 'quad') {   // an animal lies on its side: the whole fall is bone matrices (writeBones), the mesh itself stays upright
+      m.rotation.x = m.rotation.z = 0; m.position.y = 0;
+      this.markerAlpha = 0;
+      this.writeBones(true, undefined, dt);
+      return;
+    }
     if (this.dead) {
       const k = this.rig === 'mimic' ? 0 : Math.min(1, this.deadT / 0.45);   // a dead chest does not topple
       m.rotation.z = 0;
@@ -1127,6 +1138,40 @@ class Enemy {
     this.writeBones(false, camera, dt);
   }
 
+  // The co-op partner's held items (this.heldIn = { w: weapon id, t: its tier, s: shield tier or -1, zap: wand kind or '' }, this.hs = eased { block, low, draw } 0..1,
+  // both set by js/net/coop.js). Bones 8-22 (HELD_BONE, js/model/creatures.js): a weapon in the right hand rides the right-arm bone (a swing carries it), a bow and the
+  // shield are placed on the upper body and eased between rest and raised (an arm turned forward would turn them face-down), a wand rides the left-arm bone while zapping.
+  // An item that is not held gets a zero-scale matrix. The matrices are written fresh every call, so a swap needs no rebuild.
+  writeHeld(upper, B) {
+    const hi = this.heldIn || HELD_NONE, k = this.hs, Z = HELD_BONE, tm = _hT, rm = _hR;
+    for (let i = 8; i <= 22; i++) B[i].makeScale(0, 0, 0);
+    const w = hi.w, bone = Z.weapon[w];
+    if (bone && w === 'bow') {                         // off hand: hangs at the side, comes up in front to draw
+      const d = k.draw;
+      B[bone].copy(upper).multiply(tm.makeTranslation(-0.4 + 0.02 * d, 0.8 + 0.56 * d, -0.12 - 0.54 * d)).multiply(rm.makeRotationY(0.4 * (1 - d))); B[Z.acc[w]].copy(B[bone]);
+    } else if (bone) {
+      B[bone].copy(B[2]).multiply(tm.makeTranslation(0.37, 0.78, -0.02)).multiply(rm.makeRotationX(Math.PI + (HELD_TILT[w] || 0.55))); B[Z.acc[w]].copy(B[bone]);
+    }
+    if (hi.s >= 0 && w !== 'bow') {                    // shield: at the left side, raised in front for a block (low when guarding the legs)
+      const bk = k.block, y = 0.95 + (1.2 - 0.95) * bk - 0.58 * k.low * bk;
+      B[Z.shield].copy(upper).multiply(tm.makeTranslation(-0.54 + 0.42 * bk, y, -0.06 - 0.44 * bk)).multiply(rm.makeRotationY(0.5 - 0.45 * bk)).multiply(_hS); B[Z.face].copy(B[Z.shield]);
+    }
+    if (hi.zap) {                                      // the wand continues the raised left arm
+      B[Z.wand].copy(B[3]).multiply(tm.makeTranslation(-0.37, 0.8, -0.02)).multiply(rm.makeRotationX(Math.PI)); B[Z.crystal].copy(B[Z.wand]); B[Z.halo].copy(B[Z.wand]);
+    }
+  }
+  // Tints of the held bones: a weapon takes half of its tier colour (Rare and up), its gems the whole colour, the shield face the tier colour, the wand's crystal and halo the wand's own.
+  tintHeld(tr, tg, tb, f) {
+    const hi = this.heldIn || HELD_NONE, T = this.tints, Z = HELD_BONE, fl = f ? 0.55 : 1, e = f * 0.35;
+    const col = t => { const h = (TIERS[t] || TIERS[0]).hex; return [(h >> 16 & 255) / 255, (h >> 8 & 255) / 255, (h & 255) / 255]; };
+    const set = (i, c, a = 0) => T[i].set(c[0] * tr, c[1] * tg * fl, c[2] * tb * fl, a + e);
+    const tc = col(hi.t | 0), half = hi.t >= 2 ? tc.map(v => (1 + v) / 2) : [1, 1, 1];
+    for (const w of HELD_WEAPONS) { set(Z.weapon[w], half); set(Z.acc[w], tc, 0.12); }
+    set(Z.shield, [1, 1, 1]); set(Z.face, col(hi.s | 0));
+    const wc = hi.zap && WANDS[hi.zap] ? WANDS[hi.zap].color : '#ffffff', wr = [1, 3, 5].map(i => parseInt(wc.slice(i, i + 2), 16) / 255);
+    set(Z.wand, [1, 1, 1]); set(Z.crystal, wr, 0.7); set(Z.halo, wr, 0.5);
+  }
+
   // Compose the seven bone matrices. Children are multiplied through on the
   // CPU because one matrix per vertex is all the shader needs.
   writeBones(dead, camera, dt = 0) {
@@ -1145,15 +1190,31 @@ class Enemy {
       const h = (this.body && this.body.height) || 0.9;
       const sw = dead ? 0 : (this.legSwing || 0);
       const bob = dead ? 0 : Math.sin(this.walkT * 2) * h * 0.022;
-      B[1].copy(T(0, bob, 0).multiply(pivot(0, h * 0.7, 0, p[0] * 0.25, 0, 0)));
-      B[2].copy(T(0, bob, 0).multiply(pivot(0, h * 0.62, -h * 0.4,  sw, 0, 0)));
-      B[3].copy(T(0, bob, 0).multiply(pivot(0, h * 0.62, -h * 0.4, -sw, 0, 0)));
-      B[4].copy(T(0, bob, 0).multiply(pivot(0, h * 0.62,  h * 0.33, -sw, 0, 0)));
-      B[5].copy(T(0, bob, 0).multiply(pivot(0, h * 0.62,  h * 0.33,  sw, 0, 0)));
+      // Dead: legs splay (front pair forward, back pair back, each a little different), then the whole animal rolls 90 degrees about its long axis
+      // through the body centre and settles so its widest point rests on the floor. Bone matrices only: nothing sinks, nothing stands.
+      const kd = dead ? Math.min(1, this.deadT / 0.45) : 0, ez = kd * kd * (3 - 2 * kd);
+      const sp = dead ? (n => n * ez) : (() => 0);
+      B[1].copy(T(0, bob, 0).multiply(pivot(0, h * 0.7, 0, dead ? 0 : p[0] * 0.25, 0, 0)));
+      B[2].copy(T(0, bob, 0).multiply(pivot(0, h * 0.62, -h * 0.4,  sw + sp(0.55), 0, 0)));
+      B[3].copy(T(0, bob, 0).multiply(pivot(0, h * 0.62, -h * 0.4, -sw + sp(0.25), 0, 0)));
+      B[4].copy(T(0, bob, 0).multiply(pivot(0, h * 0.62,  h * 0.33, -sw - sp(0.4), 0, 0)));
+      B[5].copy(T(0, bob, 0).multiply(pivot(0, h * 0.62,  h * 0.33,  sw - sp(0.7), 0, 0)));
       // The head drops and thrusts forward on a lunge, which is this body's
       // only way of telegraphing a bite.
       const lunge = this.winding ? Math.min(1, this.windT / Math.max(0.01, this.windTime)) : this.chargeWind > 0 ? 0.6 : 0;   // (a charging boar paws the ground: head down)
       B[6].copy(T(0, bob - lunge * h * 0.12, -lunge * h * 0.16).multiply(pivot(0, h * 0.8, 0, lunge * 0.5, 0, 0)));
+      if (dead) {
+        if (this.deadSide === undefined) {   // fall toward the side that has room: the legs end up on the local +x side when side = 1
+          const s = (this.seed | 0) & 1 ? 1 : -1, L = 0.72 * h * this.scale, cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
+          collider.props = this.floor.solids; collider.radius = 0.2;
+          this.deadSide = !colBlocked(this.floor, this.x + s * cy * L, this.z - s * sy * L) ? s : !colBlocked(this.floor, this.x - s * cy * L, this.z + s * sy * L) ? -s : s;
+        }
+        // c: the body centre standing; w: how far the widest point (the haunch) is out sideways. At roll angle a the lowest point of the standing shape is
+        // w sin a + c cos a below the centre, so lifting the centre by exactly that keeps the animal on the floor at every step of the fall.
+        const c = h * 0.72, w = h * 0.36, a = ez * Math.PI / 2;
+        const root = T(0, w * Math.sin(a) + c * Math.cos(a), 0).multiply(new THREE.Matrix4().makeRotationZ(this.deadSide * a)).multiply(T(0, -c, 0));
+        for (let i = 1; i <= 6; i++) B[i].premultiply(root);
+      }
     } else if (this.rig === 'mimic') {
       // A positive lid angle lifts the front edge (hinge at the back, front is -z). lunge is along +z: back, then in.
       this.mt += dt;
@@ -1195,6 +1256,7 @@ class Enemy {
       B[4].copy(pivot(-0.15, 0.7, 0, sw, 0, 0));
       B[5].copy(pivot(0.15, 0.7, 0, -sw, 0, 0));
       B[6].copy(B[2]);                                 // weapon rides the right hand
+      if (this.held) this.writeHeld(upper, B);
     }
 
     // the marker turns to face the camera and fades with certainty
@@ -1218,6 +1280,7 @@ class Enemy {
     const [tr, tg, tb] = s ? s[1] : [1, 1, 1];
     const heal = !dead && this.healFx > 0 && !f && !s;                  // a shaman's heal washes the body green for a moment
     for (let i = 0; i < nb; i++) if (i !== 7) this.tints[i].set(heal ? 0.7 : tr, heal ? 1.6 : f ? tg * 0.55 : tg, heal ? 0.8 : f ? tb * 0.45 : tb, f * 0.35 + (heal ? 0.12 : 0));
+    if (this.held && this.rig === 'biped') this.tintHeld(tr, tg, tb, f);
     // Aj's Bust: the goo coat lives on one spare bone (GOO_BONE), shrunk to nothing unless the creature is glued fast.
     if (this.gooOn) { if (!dead && this.st.has('stuck')) B[GOO_BONE].identity(); else B[GOO_BONE].makeScale(0, 0, 0); }
     // see-through: fade is the model's (the Lich's Bookmark), hide is the brush's (main.js updateBrush); the shader dithers the product
@@ -1227,7 +1290,7 @@ class Enemy {
 
 const STATUS_TINT = [['stuck', [1.5, 1.5, 1.4]], ['freeze', [0.5, 0.9, 1.7]], ['stun', [1.4, 1.35, 0.5]], ['burn', [1.7, 0.7, 0.3]],
                      ['cripple', [1.35, 0.85, 0.5]], ['bleed', [1.3, 0.6, 0.6]], ['slow', [0.65, 0.8, 1.35]]];
-const collider = { radius: 0.42, props: [] };
+const collider = { radius: 0.42, props: [], mob: true };
 const NO_ONE = [];     // shared empty list, so the default costs no allocation
 // Anti-stuck helpers for goTo (allocation free), from upgrades. colBlocked: is a body at (x, z) in a wall or prop? (the shared collider's radius and props must be set)
 const colBlocked = (fl, x, z) => Player.prototype.blocked.call(collider, fl, x, z);
@@ -1264,12 +1327,15 @@ function freeSpot(fl, x, z, gx, gz) {
   }
   return found;
 }
+const HELD_NONE = { w: '', t: 0, s: -1, zap: '' };                                    // nothing held (the avatar before the partner's first 'lk')
+const HELD_TILT = { sword: 0.55, dagger: 0.7, mace: 0.5, spear: 1.25 };               // how far a held weapon's tip points forward of straight down the arm
+const _hT = new THREE.Matrix4(), _hR = new THREE.Matrix4(), _hS = new THREE.Matrix4().makeScale(0.9, 0.9, 0.9);   // scratch for writeHeld; the shield is held a little smaller
 const GOO_BONE = 47;  // the last of the 48 bone slots (js/gfx/shaders.js MAX_BONES): the stuck-goo coat. Bosses use 8 to ~20, creatures 1 to 7.
 
 // Bodies are circles. After every guard has moved (and been steered apart by the squad: goTo's separation, flank slots), this is the hard pass that
 // makes the result solid: overlapping living guards are pushed apart (half each) and guards are pushed out of the player. A guard that cannot give
 // way (glued fast by Aj's Bust, a mimic standing in for its chest, or pinned against a wall) pushes the player instead. upgrades' separateBodies.
-const LIVE = [], sepCol = { radius: 0.4, props: [] };
+const LIVE = [], sepCol = { radius: 0.4, props: [], mob: true };
 function separateBodies(enemies, player, floor) {
   sepCol.props = floor.solids;
   const free = (x, z, r) => { sepCol.radius = r; return !Player.prototype.blocked.call(sepCol, floor, x, z); };

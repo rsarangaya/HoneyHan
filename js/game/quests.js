@@ -377,7 +377,7 @@ function questTalk(o) {
 }
 // A sack thief reached the stairs while running (main.js wires this to Enemy.escaped): it is gone, and so is the sack.
 function questThiefEscaped(e) {
-  e.dead = true; e.gone = true; e.mesh.visible = false;
+  e.escaped = e.dead = e.corpseDone = true; e.winding = false; e.gone = true; e.mesh.visible = false;   // (escaped/corpseDone: upgrades' Enemy.escape(), as the co-op host's 'ed' message already sets them)
   if (floor.quest && floor.quest.thief === e) floor.quest.gone = true;
   discover('quest:thief', 'Sneak thief chase'); flash('The sack thief escapes down the stairs with its loot!');
 }

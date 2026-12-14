@@ -8,7 +8,7 @@ const tunePanel = (() => {
   const WEAPON_FIELDS = [['dmg', 1], ['spd', 0.05], ['dur', 0.05], ['hitAt', 0.05], ['reach', 0.1], ['stam', 1], ['sneak', 0.5], ['parryWin', 0.05], ['blockCost', 1]];
   const sections = [
     ['Enemy', TUNE, [['enemyHp', 1], ['enemyDmg', 1], ['floorHpScale', 0.01], ['floorDmgScale', 0.01], ['windup', 0.05], ['enemyCooldown', 0.1], ['enemyAtkSpd', 0.1], ['enemyReach', 0.1], ['chaseSpeed', 0.2], ['patrolSpeed', 0.1], ['enemyTurnAlert', 1], ['patrolWaitMin', 0.5], ['patrolWaitMax', 0.5], ['patrolRestChance', 0.05], ['patrolRestMin', 0.5], ['patrolRestMax', 0.5]]],
-    ['Squad AI (Reforged)', TUNE, [['maxEngaged', 1], ['flankRadius', 0.2], ['separation', 0.05], ['searchTime', 1], ['callRadius', 1], ['corpseAlarm', 1], ['memory', 1], ['stoneNoise', 1]]],
+    ['Squad AI (Reforged)', TUNE, [['maxEngaged', 1], ['flankRadius', 0.2], ['separation', 0.05], ['searchTime', 1], ['callRadius', 1], ['corpseAlarm', 1], ['memory', 1]]],
     ['Stages', TUNE, [['stageHpScale', 0.05], ['stageDmgScale', 0.05], ['stageBossHp', 0.05], ['stageBossDmg', 0.05], ['finalBossHp', 0.1], ['finalBossDmg', 0.1], ['stageLootDepth', 0.5]]],
     ['Boss', TUNE, [['bossHp', 5], ['bossDmgMul', 0.1], ['bossWake', 1], ['bossSpeed', 0.2], ['bossWindMul', 0.05], ['bossReachMul', 0.05], ['bossAtkSpd', 0.05], ['bossWeaponTier', 1], ['bossLegendary', 0.01]]],
     ['Respawn', TUNE, [['respawnMin', 5], ['respawnSpan', 5], ['respawnMinDist', 1], ['roomCapTiles', 1]]],
@@ -70,23 +70,29 @@ const tunePanel = (() => {
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(read())); } catch (e) {} };
   const reset = () => { apply(JSON.parse(defaults)); save(); if (root) build(); };
 
-  let root = null;
+  let root = null, fold = false;
+  try { fold = localStorage.getItem(KEY + ':fold') === '1'; } catch (e) {}
+  // Styling lives in index.html (#tune ...). The header folds the panel up to its title bar (click, Enter or Space); the fold is remembered.
   function build() {
     if (!root) {
       root = document.createElement('div'); root.id = 'tune';
-      root.style.cssText = 'position:fixed;left:10px;top:110px;width:236px;max-height:68vh;overflow:auto;z-index:40;background:#000c;border:1px solid #e8c860;color:#eee;font:11px system-ui,sans-serif;display:none';
+      root.style.zIndex = '40'; root.style.display = 'none';
       document.body.appendChild(root);
     }
     root.innerHTML = '';
+    root.classList.toggle('fold', fold);
     const head = document.createElement('div');
-    head.textContent = 'Combat tuning (live)';
-    head.style.cssText = 'padding:5px 8px;font-weight:700;background:#e8c860;color:#111;position:sticky;top:0';
+    head.className = 'th'; head.textContent = 'Combat tuning (live)';
+    head.tabIndex = 0; head.setAttribute('role', 'button'); head.setAttribute('aria-expanded', String(!fold)); head.title = 'Click to fold or unfold';
+    const toggle = () => { fold = !fold; root.classList.toggle('fold', fold); head.setAttribute('aria-expanded', String(!fold)); try { localStorage.setItem(KEY + ':fold', fold ? '1' : '0'); } catch (e) {} };
+    head.onclick = toggle;
+    head.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); toggle(); } };   // (Enter and Space here must not fire game keys)
     root.appendChild(head);
+    const bodyEl = document.createElement('div'); bodyEl.className = 'tb'; root.appendChild(bodyEl);
     const btns = document.createElement('div');
-    btns.style.cssText = 'padding:6px 8px;display:flex;flex-wrap:wrap;gap:4px';
+    btns.className = 'tbtns';
     const mk = (label, fn) => {
       const b = document.createElement('button'); b.textContent = label;
-      b.style.cssText = 'font:11px system-ui;padding:3px 6px;cursor:pointer';
       b.onclick = fn; btns.appendChild(b);
     };
     mk('Guard: back turned', () => spawnGuard('back'));
@@ -109,25 +115,23 @@ const tunePanel = (() => {
     mk('Test hit', () => damage(10));
     mk('Copy values', copyValues);
     mk('Reset', reset);
-    root.appendChild(btns);
-    root.appendChild(spawnBox());
+    bodyEl.appendChild(btns);
+    bodyEl.appendChild(spawnBox());
     for (const [name, obj, fields] of sections) {
       const h = document.createElement('div');
-      h.textContent = name; h.style.cssText = 'padding:3px 8px;background:#fff2;font-weight:700';
-      root.appendChild(h);
+      h.textContent = name; h.className = 'tsec';
+      bodyEl.appendChild(h);
       for (const [key, step] of fields) {
         const row = document.createElement('label');
-        row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:2px 8px';
         row.append(key);
         const inp = document.createElement('input');
-        inp.type = 'number'; inp.step = step; inp.value = obj[key]; inp.style.cssText = 'width:64px;font:11px system-ui';
+        inp.type = 'number'; inp.step = step; inp.value = obj[key];
         inp.oninput = () => { const v = parseFloat(inp.value); if (!isNaN(v)) { obj[key] = v; save(); } };
         inp.onkeydown = inp.onkeyup = e => e.stopPropagation();   // typing must not fire game keys
-        row.appendChild(inp); root.appendChild(row);
+        row.appendChild(inp); bodyEl.appendChild(row);
       }
     }
   }
-
   // Item spawner: pick any weapon, armor piece or potion, a tier, a count, and drop it in the pack.
   function spawnOptions() {
     const opts = [];   // [label, descriptor builder taking (tier)]
@@ -143,24 +147,25 @@ const tunePanel = (() => {
   function spawnBox() {
     const opts = spawnOptions();
     const box = document.createElement('div');
-    box.style.cssText = 'padding:6px 8px;display:flex;flex-direction:column;gap:4px;border-top:1px solid #fff3';
+    box.className = 'spawn';
     const mkSel = (items) => {
-      const s = document.createElement('select'); s.style.cssText = 'font:11px system-ui';
+      const s = document.createElement('select');
       items.forEach((t, i) => s.add(new Option(t, i)));
       s.onkeydown = s.onkeyup = e => e.stopPropagation(); return s;
     };
     const item = mkSel(opts.map(o => o[0])), tier = mkSel(TIERS.map(t => t.name));
     const qty = document.createElement('input'); qty.type = 'number'; qty.min = 1; qty.value = 1;
-    qty.style.cssText = 'width:48px;font:11px system-ui'; qty.onkeydown = qty.onkeyup = e => e.stopPropagation();
-    const go = document.createElement('button'); go.textContent = 'Spawn into pack'; go.style.cssText = 'font:11px system-ui;padding:3px 6px;cursor:pointer';
+    qty.onkeydown = qty.onkeyup = e => e.stopPropagation();
+    const go = document.createElement('button'); go.textContent = 'Spawn into pack';
     go.onclick = () => {
       const [label, build] = opts[item.value], got = [];
       for (let i = Math.max(1, parseInt(qty.value) || 1); i > 0; i--) { const t = inv.add(build(+tier.value)); if (!t) { got.push('(pack full)'); break; } got.push(t); }
       flash('Spawned ' + got.join(', '));
     };
-    const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:4px;align-items:center';
+    const row = document.createElement('div'); row.className = 'r';
     row.append(tier, 'x', qty);
-    box.append('Spawn item', item, row, go);
+    const sl = document.createElement('div'); sl.className = 'sl'; sl.textContent = 'Spawn item';
+    box.append(sl, item, row, go);
     return box;
   }
 

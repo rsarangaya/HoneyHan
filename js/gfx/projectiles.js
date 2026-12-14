@@ -16,7 +16,7 @@
 //  which costs nothing and avoids rebuilding the index buffer every frame.
 // ============================================================================
 
-const PROJ_POOL = 40;       // live shots plus the arrows lying about to be picked up
+const PROJ_POOL = 64;       // live shots plus the arrows lying about to be picked up (BOW.maxStuck = 40 of them)
 
 // How each kind is drawn. `glow` is emission: an arrow is a stick of wood and
 // lights nothing, while a hex is its own small lamp and reads in a dark

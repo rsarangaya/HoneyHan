@@ -17,6 +17,9 @@ const HUD = (() => {
 
   const COLORS = { info: '#ddd6c4', good: '#86d58f', bad: '#e5796f', lore: '#e8c860', loot: '#d6c07a' };
 
+  // a log line is dimmer the older it is in the list, and fades out with its age: full for 9 s, gone by 13 s (it stays in the DOM; only its opacity changes)
+  const lineOpacity = (l, i, n) => { const age = (performance.now() - l.t) / 1000; return ((0.35 + 0.65 * (i + 1) / n) * (age < 9 ? 1 : Math.max(0, 1 - (age - 9) / 4))).toFixed(2); };
+
   function addLog(text, kind = 'info') {
     if (!text) return;
     logLines.push({ text, kind, t: performance.now() });
@@ -25,7 +28,7 @@ const HUD = (() => {
     // textContent, never innerHTML: a line can carry text a co-op partner or a data file supplied, and it must not be read as markup
     box.replaceChildren(...logLines.map((l, i, a) => {
       const d = document.createElement('div');
-      d.style.color = COLORS[l.kind] || COLORS.info; d.style.opacity = (0.35 + 0.65 * (i + 1) / a.length).toFixed(2); d.textContent = l.text;
+      d.style.color = COLORS[l.kind] || (/^#[0-9a-f]{3,8}$/i.test(l.kind) ? l.kind : COLORS.info); d.style.opacity = lineOpacity(l, i, a.length); d.textContent = l.text;
       return d;
     }));
   }
@@ -44,10 +47,17 @@ const HUD = (() => {
   function mark(text, color = '#fff') {
     const m = el('hitmark');
     m.textContent = text; m.style.color = color; m.style.opacity = 1; markTimer = 0.8;
+    addLog(/KILL/.test(text) ? text : 'Hit: ' + text.toLowerCase(), color);   // upgrades' mark(): every combat word is also a log line
     // The combat text is also what decides the parry and block sounds: the ring
     // of a parry belongs to the same instant as the word, so one call makes both
     // rather than every caller remembering to play the right one.
     if (typeof Sfx !== 'undefined') Sfx.mark(text);
+  }
+
+  // A word on the hit-mark spot that is not a hit: no log line, no sound (EXHAUSTED).
+  function hint(text, color = '#fff') {
+    const m = el('hitmark');
+    m.textContent = text; m.style.color = color; m.style.opacity = 1; markTimer = 0.6;
   }
 
   // Which way did that come from? A wedge on the reticle ring, rotated into
@@ -124,7 +134,7 @@ const HUD = (() => {
 
     for (const o of propObjs) {
       if (o.p.opened || !explored[o.p.y * floor.w + o.p.x]) continue;
-      mctx.fillStyle = o.p.kind === 'chest' || o.p.kind === 'vaultchest' ? '#e8c860' : '#9b8156';
+      mctx.fillStyle = o.p.kind === 'chest' ? TIERS[o.p.tier | 0].color : o.p.kind === 'vaultchest' ? '#e8c860' : o.p.kind === 'merchant' ? '#6cf' : o.p.kind === 'questnpc' ? '#ff9a6a' : '#b08a5a';   // a chest's dot is its grade colour (upgrades)
       mctx.fillRect(o.p.x * S + S * 0.3, o.p.y * S + S * 0.3, S * 0.4 + 1, S * 0.4 + 1);
     }
 
@@ -191,7 +201,11 @@ const HUD = (() => {
   function vitals(inv, stamina, canSprint, boss, squad) {
     el('hpFill').style.width = (inv.hp / inv.maxHp * 100) + '%';
     el('stamFill').style.width = (stamina / STAMINA_MAX * 100) + '%';
-    el('stamFill').style.background = canSprint ? 'var(--stam)' : '#b4452e';
+    // flashes red when you try something tired (cb.exhT); orange while exhausted (an action there is slow); the sprint lock shows as before
+    el('stamFill').style.background = cb.exhT > 0 && ((cb.exhT * 8) | 0) % 2 === 0 ? '#e0453a' : stamina < 25 && !dev.on ? '#d7822a' : canSprint ? 'var(--stam)' : '#b4452e';
+    // the next dash charge coming back, under the stamina bar
+    el('dashFill').style.width = (cb.dash.n >= PD.dashMax ? 100 : cb.dash.t / PD.dashRecharge * 100) + '%';
+    el('dashFill').style.background = cb.dash.n < 1 && !dev.on ? '#6a7a8a' : cb.dashCd > 0 ? '#6a7a8a' : stamina >= TUNE.dashStam || dev.on ? '#7fd8ff' : '#8a5a4a';
 
     el('foodFill').style.width = hunger.v + '%';
     el('foodFill').style.background = hunger.stage === 'fed' ? '#d9a441' : hunger.stage === 'hungry' ? '#d9762f' : '#c8402e';
@@ -202,32 +216,58 @@ const HUD = (() => {
     if (boss) el('bossFill').style.width = Math.max(0, boss.hp / boss.maxHp * 100) + '%';
     el('alarm').style.opacity = squad ? Math.min(1, squad.alarm * 1.4) : 0;
 
+    // quickslots: an icon tile in the item's colour, its key cap at the top left, a count or charges at the bottom right; the name is the tooltip
     const slots = inv.quick.map((_, i) => {
-      const it = inv.quickItem(i);
-      const name = !it ? '' : it.type === 'wand' || it.type === 'rage' ? `${itemName(it)} (${it.charges})` : it.n > 1 ? `${itemName(it)} ×${it.n}` : itemName(it);
-      const c = it ? itemColor(it) : '#ffffff44';
-      return `<div class="slot" style="box-shadow:inset 0 0 0 1px ${c}55"><u>${i + 1}</u><span style="color:${c}">${name || '—'}</span></div>`;
+      const it = inv.quickItem(i), key = keyName(KEYS['slot' + (i + 1)]);
+      if (!it) return `<div class="slot empty" title="Quickslot ${i + 1}: empty"><span class="k">${key}</span></div>`;
+      const cnt = it.type === 'wand' || it.type === 'rage' ? it.charges : it.n > 1 ? '×' + it.n : '';
+      const name = it.type === 'wand' || it.type === 'rage' ? `${itemName(it)} (${it.charges})` : it.n > 1 ? `${itemName(it)} ×${it.n}` : itemName(it);
+      return `<div class="slot" style="--rc:${itemColor(it)}" title="${name.replace(/"/g, '&quot;')}"><span class="k">${key}</span>${Screens.iconHtml(it)}${cnt !== '' ? `<span class="q">${cnt}</span>` : ''}</div>`;
     }).join('');
-    const w = inv.equip.weapon;
+    // the status line as chips (weapon, armour, gold, pack, level, dash, then hunger, statuses and buffs). The same words as the old text line.
+    const chip = (icon, html, cls = '', tip = '') => `<span class="c${cls ? ' ' + cls : ''}"${tip ? ` title="${tip}"` : ''}>${icon ? Icons.svg(icon) : ''}${html}</span>`;
+    const w = inv.equip.weapon, off = inv.equip.offhand;
     const arm = ['head', 'body', 'legs'].map(z => Math.round(inv.armorRed(z) * 100)).join('/');
-    const buffs = Object.entries(inv.buffs).map(([k, t]) => `${k} ${Math.ceil(t)}s`).join(' · ');
-    const status = Object.keys(STATUS).filter(k => pst.has(k)).map(k => STATUS[k].name).join(', ');
-    const line = `<b style="color:${itemColor(w)}">${itemName(w)}</b>${inv.swapT > 0 ? ' <i>(swapping)</i>' : ''}`
-      + ` &nbsp;·&nbsp; armour ${arm}% &nbsp;·&nbsp; stones ${inv.stones}`
-      + ` &nbsp;·&nbsp; gold ${inv.gold} &nbsp;·&nbsp; pack ${inv.pack.length}/${PACK_MAX}`
-      + (inv.equip.weapon.base === 'bow' ? ` &nbsp;·&nbsp; arrows ${inv.arrows}` : '')
-      + (inv.equip.weapon.base === 'spear' ? ` &nbsp;·&nbsp; ${inv.equip.weapon.charges > 0 ? inv.equip.weapon.charges + ' kills left' : 'limp'}` : '')
-      + `<br>level ${prog.level}${prog.pts || prog.skp ? ` <b style="color:#7fffd4">(points to spend: ${keyName(KEYS.inventory)})</b>` : ''} &nbsp;·&nbsp; dash ${'●'.repeat(cb.dash.n)}${'○'.repeat(Math.max(0, PD.dashMax - cb.dash.n))}`
-      + (status ? ` &nbsp;·&nbsp; <span style="color:#ff9a7a">${status}</span>` : '')
-      + (buffs ? `<br><span style="color:#9fd4a8">${buffs}</span>` : '');
+    const chips = [
+      chip(Icons.name(w), `<b style="color:${itemColor(w)}">${itemName(w)}</b>`
+        + (off ? ` + <span style="color:${itemColor(off)}">${itemName(off)}</span>${wstats().ranged ? ' (stowed)' : ''}` : '')
+        + (inv.swapT > 0 ? ' <i>(swapping)</i>' : ''), '', 'Weapon'),
+      chip('shield', `armour ${arm}%`, '', 'Armour: head / body / legs'),
+      chip('coin', `<span class="vh">gold </span>${inv.gold}`, '', 'Gold'),
+      chip('bag', `<span class="vh">pack </span>${inv.pack.length}/${PACK_MAX}`, inv.pack.length >= PACK_MAX ? 'warn' : '', 'Pack slots used'),
+    ];
+    if (w.base === 'bow') chips.push(chip('arrow', `arrows ${inv.arrows}`, '', 'Arrows in the quiver'));
+    if (w.base === 'spear') chips.push(chip('spear', w.charges > 0 ? w.charges + ' kills left' : 'limp', w.charges > 0 ? '' : 'warn'));
+    chips.push(chip('star', `level ${prog.level}`, '', 'Level'));
+    if (prog.pts || prog.skp) chips.push(chip('', `<b>points to spend: ${keyName(KEYS.inventory)}</b>`, 'pts'));
+    chips.push(chip('dash', `dash <span class="pips">${'●'.repeat(cb.dash.n)}${'○'.repeat(Math.max(0, PD.dashMax - cb.dash.n))}</span>`, '', 'Dash charges'));
+    if (hunger.stage !== 'fed') chips.push(chip('food', hunger.stage[0].toUpperCase() + hunger.stage.slice(1), 'warn', 'Hunger'));
+    for (const [k, t] of pst.list()) chips.push(`<span class="c" style="border-color:${STATUS[k].color}99;color:${STATUS[k].color}">${STATUS[k].name} ${Math.ceil(t)}s</span>`);   // each with the seconds it has left
+    for (const [k, t] of Object.entries(inv.buffs)) chips.push(chip('', `<span style="color:#9fd4a8">${k} ${Math.ceil(t)}s</span>`));
+    const line = chips.join('');
+    el('hpTxt').textContent !== (Math.ceil(inv.hp) + ' / ' + inv.maxHp) && (el('hpTxt').textContent = Math.ceil(inv.hp) + ' / ' + inv.maxHp);
+    if (boss && !boss.dormant && !boss.dead) { const bt = Math.ceil(Math.max(0, boss.hp)) + ' / ' + Math.ceil(boss.maxHp); if (el('bossHp').textContent !== bt) el('bossHp').textContent = bt; }
     const key = slots + line + inv.hp;
     if (key === hudKey) return;
     hudKey = key;
     el('slots').innerHTML = slots;
     el('line').innerHTML = line;
   }
+  // Run totals for the end screen (Screens.endHtml): play time (HUD.tick only runs while playing) and kills. awardKill (js/game/rpg.js) loads after this file,
+  // so it is wrapped on the first tick; it counts every kill that pays XP once (not minions or allies).
+  const stats = { kills: 0, time: 0 };
+  let wrapped = false;
+  function countKills() {
+    if (wrapped || typeof awardKill !== 'function') return;
+    wrapped = true;
+    const orig = awardKill;
+    try { window.awardKill = function (e) { const was = !!(e && e.paid); const r = orig.apply(this, arguments); if (e && e.paid && !was) stats.kills++; return r; }; } catch (x) {}
+  }
 
   function tick(dt) {
+    countKills(); stats.time += dt;
+    const kids = el('log').children;
+    for (let i = 0; i < kids.length && i < logLines.length; i++) { const o = lineOpacity(logLines[i], i, kids.length); if (kids[i].style.opacity !== o) kids[i].style.opacity = o; }   // fade by age
     if (msgTimer > 0) { msgTimer -= dt; if (msgTimer <= 0) el('msg').style.opacity = 0; }
     if (markTimer > 0) { markTimer -= dt; if (markTimer <= 0) el('hitmark').style.opacity = 0; }
   }
@@ -235,7 +275,7 @@ const HUD = (() => {
   function objective(text) { el('objText').textContent = text; }
   function setPerf(text) { el('perf').textContent = text; }
 
-  return { addLog, flash, mark, damageFrom, reticle, stealth, drawMap, vitals, tick, objective, setPerf };
+  return { addLog, flash, mark, hint, damageFrom, reticle, stealth, drawMap, vitals, tick, objective, setPerf, stats };
 })();
 
 // Short global aliases: these are called from all over the gameplay code.

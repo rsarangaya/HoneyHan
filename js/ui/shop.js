@@ -25,7 +25,7 @@ function makeModal(stateName, onAct) {
     state = stateName;
     try { document.exitPointerLock(); } catch (e) {}
     cb.want = false; cb.press = false; cb.draw = null; player.keys = {};
-    el('prompt').style.display = 'none';
+    el('prompt').style.display = 'none'; setSearchBar(-1);
     root.classList.add('on');
   };
   return { root, open, close };
@@ -46,24 +46,37 @@ const shopUI = (() => {
     : { potion: 'Potion', food: 'Food', wand: 'Wand', rechargewand: 'Recharge wand', lockpick: 'Tool', rage: 'Recording', key: 'Key' }[it.type] || '';
   const tip = it => it.type === 'arrows' || it.type === 'wand' ? '' : itemLines(it).join(' · ').replace(/"/g, '&quot;');
 
+  const stacks = it => it.type === 'potion' || it.type === 'food' || it.type === 'lockpick';
+  const fits = it => it.type === 'arrows' ? inv.arrows < QUIVER_MAX
+    : inv.pack.length < PACK_MAX || (stacks(it) && inv.pack.some(i => i.type === it.type && i.kind === it.kind));   // the same test inv.add makes
+  const chips = () => { const c = (ic, t, full) => `<span class="chip${full ? ' full' : ''}">${Icons.svg(ic)}${t}</span>`;
+    return `<div class="chips">${c('coin', `<span class="vh">Gold </span>${inv.gold}`)}${c('arrow', `<span class="vh">Arrows </span>${inv.arrows}/${QUIVER_MAX}`)}${c('bag', `<span class="vh">Pack </span>${inv.pack.length}/${PACK_MAX}`, inv.pack.length >= PACK_MAX)}</div>`; };
+
+  // One line: icon tile, name and kind, price chip, button. `off` is the reason the button is dead (it becomes the tooltip).
+  function row(it, o) {
+    const view = it.type === 'arrows' ? { ...it, label: 'Arrows', n: ARROW_PACK } : { ...it, n: 1 };
+    const name = it.type === 'arrows' ? 'Arrows (pack of 5)' : `<span style="color:${itemColor(it)}">${itemName(it)}</span>`;
+    return `<div class="srow" title="${tip(it)}">${Screens.tileHtml(view, '', { cls: 'sm' })}
+      <div style="min-width:0"><div class="nm">${name}${o.star ? ' <b class="star" title="Featured">★</b>' : ''}</div><div class="kd">${kindText(it)}${o.qty > 1 ? ` · ${o.qty} in stock` : ''}${o.n > 1 ? ` · ×${o.n}` : ''}</div></div>
+      ${o.price ? `<span class="price">${Icons.svg('coin')}${o.price}</span>` : '<span></span>'}
+      <button data-act="${o.act}"${o.off ? ` disabled title="${o.off}"` : ''}>${o.label}</button></div>`;
+  }
+
   function render() {
-    const buy = (floor.shopStock || []).map((s, i) => `<div class="row" title="${tip(s.item)}">
-        <span>${nameHtml(s.item)}${s.featured ? ' <b style="color:var(--gold)">★</b>' : ''}${s.qty > 1 ? ` <span class="dim">×${s.qty}</span>` : ''}<br><span class="dim">${kindText(s.item)}</span></span>
-        <button data-act="buy:${i}" ${s.qty <= 0 || inv.gold < s.price ? 'disabled class="dim"' : ''}>${s.qty <= 0 ? 'Sold out' : 'Buy ' + s.price + 'g'}</button></div>`).join('');
+    const buy = (floor.shopStock || []).map((s, i) => row(s.item, { act: 'buy:' + i, label: s.qty <= 0 ? 'Sold out' : 'Buy', price: s.price, qty: s.qty, star: s.featured,
+      off: s.qty <= 0 ? 'Sold out' : inv.gold < s.price ? `Not enough gold: ${s.price - inv.gold} more needed` : !fits(s.item) ? (s.item.type === 'arrows' ? 'Your quiver is full' : 'Your pack is full') : '' })).join('');
     const sell = inv.pack.length ? inv.pack.map(it => {
       const v = sellValue(it);
-      return `<div class="row" title="${tip(it)}"><span>${nameHtml(it)}${it.n > 1 ? ` <span class="dim">×${it.n}</span>` : ''}<br><span class="dim">${kindText(it)}</span></span>
-        <button data-act="sell:${it.id}" ${v ? '' : 'disabled class="dim"'}>${v ? 'Sell ' + v + 'g' : 'Not bought'}</button></div>`;
-    }).join('') : '<p class="dim">Your pack is empty.</p>';
-    modal.root.innerHTML = `<div class="win">
-      <h1>The Merchant</h1>
-      <h2>Gold ${inv.gold} · Arrows ${inv.arrows}/${QUIVER_MAX} · Pack ${inv.pack.length}/${PACK_MAX}</h2>
-      <div class="note">${note || '"Gold talks, stranger. Everything is for sale, and I pay 35% for whatever you carry."'}</div>
-      <div class="body"><div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
-        <div><h3 style="margin-top:0">For sale</h3>${buy}</div>
-        <div><h3 style="margin-top:0">Your pack</h3>${sell}<p class="dim">Equipped gear cannot be sold: unequip it first.</p></div>
-      </div></div>
-      <div class="foot"><span></span><button class="primary" data-act="close">Close (Esc)</button></div>
+      return row(it, { act: 'sell:' + it.id, label: v ? 'Sell' : 'Not bought', price: v, n: it.n, off: v ? '' : it.type === 'key' ? 'The merchant does not buy keys' : 'The merchant will not buy that' });
+    }).join('') : '<div class="empty-note">Your pack is empty.</div>';
+    modal.root.innerHTML = `<div class="win wide">
+      <div class="hdr"><h1>The Merchant</h1><span class="sp"></span>${chips()}<button class="xbtn" data-act="close" title="Close (Esc)">${Icons.svg('x')} Close <kbd>Esc</kbd></button></div>
+      <div class="note quote">${note || '"Gold talks, stranger. Everything is for sale, and I pay 35% for whatever you carry."'}</div>
+      <div class="shopcols">
+        <div class="col"><h3>For sale</h3><div class="scroll">${buy}</div></div>
+        <div class="col"><h3>Your pack</h3><div class="scroll">${sell}</div></div>
+      </div>
+      <div class="shopfoot">${Icons.svg('info')}Equipped gear cannot be sold: unequip it first.</div>
     </div>`;
   }
   function open() {
@@ -87,12 +100,14 @@ const dealUI = (() => {
   });
   function render() {
     const price = resolvePrice(deal, inv);
-    modal.root.innerHTML = `<div class="win" style="width:min(520px,94vw)">
-      <h1>The Shrine Bargain</h1>
-      <h3>The shrine asks</h3><p>${price.text}</p>
-      <h3>In return</h3><p>${BOON_TEXT[deal.boon]()}</p>
-      <div class="note">${note || price.bad || 'The altar waits. You may walk away: it costs nothing.'}</div>
-      <div class="foot"><button data-act="decline">Decline (Esc)</button><button class="primary" data-act="accept" ${price.bad ? 'disabled' : ''}>Accept</button></div>
+    modal.root.innerHTML = `<div class="win deal">
+      <div class="hdr"><h1>The Shrine Bargain</h1></div>
+      <div class="dealgrid">
+        <div class="dcard ask"><span class="ico">${Icons.svg('heart')}</span><h3>The shrine asks</h3><p>${price.text}</p></div>
+        <div class="dcard give"><span class="ico">${Icons.svg('star')}</span><h3>In return</h3><p>${BOON_TEXT[deal.boon]()}</p></div>
+      </div>
+      <div class="nbox dealnote note">${Icons.svg(note || price.bad ? 'info' : 'altar')}<span>${note || price.bad || 'The altar waits. You may walk away: it costs nothing.'}</span></div>
+      <div class="foot"><button data-act="decline">Decline <kbd>Esc</kbd></button><button class="primary" data-act="accept" ${price.bad ? 'disabled' : ''}>Accept</button></div>
     </div>`;
   }
   function open(o) {

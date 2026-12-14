@@ -5,10 +5,10 @@
 // ============================================================================
 
 const tiredFor = cost => !dev.on && cb.stamina < cost;
+// Every swing, bash or wand zap made tired says EXHAUSTED and flashes the stamina bar red (cb.exhT, read by HUD.vitals), as upgrades.
 function exhaustedHint() {
-  if (cb.exhT > 0) return;
-  cb.exhT = 6;
-  flash('Exhausted: slower until you catch your breath.', 'info');
+  cb.exhT = 0.7;
+  HUD.hint('EXHAUSTED', '#ff6a4a');
 }
 
 const shield = () => inv.equip.offhand && !wstats().ranged ? inv.equip.offhand : null;   // stowed while the bow is out
@@ -40,7 +40,7 @@ function playerHit() {
   const t = findMeleeTarget(player, eyeY(), enemies, floor, w.reach);
   if (typeof coop !== 'undefined' && coop.on && coop.melee(t, w)) return;   // co-op: the swing met the partner first (friendly fire)
   if (!t) { if (!smashChest(w) && !cutBell(w)) loud(2); return; }     // nothing there: maybe a locked chest is, or a tripwire bell (cut: no ring, no noise)
-  if (!t.zone) { loud(2); HUD.mark('aim off', '#aaa'); return; }
+  if (!t.zone) { loud(2); return; }                                   // (no on-screen 'aim off' text, as upgrades)
   dealHit(t.e, t.zone, w.dmg, w, w.noise);
 }
 
@@ -61,14 +61,13 @@ function dealHit(e, zone, base, w, noise) {
   if (noise) loud(sneak && killed ? 2 : noise);
   if (killed) {
     if (e.boss) bossDefeated(e); else makeCorpse(e, sneak);
-    HUD.mark(sneak ? 'SILENT KILL' : 'KILLED', '#ffd23a');
-    HUD.addLog(sneak ? 'A guard dies without a sound.' : 'A guard falls.', sneak ? 'good' : 'info');
+    HUD.mark(sneak ? 'SNEAK KILL' : 'KILLED', '#ffd23a');            // (the mark is also the log line, as upgrades)
     if (w.kills) hogKill();
   } else {
     const pr = w.proc;                    // dagger bleeds, mace stuns, sword may cripple, bow slows
     const proc = pr && pr.zone === zone && gameRng() < pr.chance && e.addStatus(pr.status, pr.dur);
     if (proc) discover('status:' + pr.status, STATUS[pr.status].name);
-    HUD.mark(`${guarded ? 'GUARDED ' : ''}${zone.toUpperCase()}${sneak ? ' · SNEAK' : ''}  ${Math.round(dmg)}${proc ? ' +' + STATUS[pr.status].name.toUpperCase() : ''}`, zone === 'head' ? '#ff9a3a' : '#fff');
+    HUD.mark(`${zone.toUpperCase()}${sneak ? ' SNEAK' : ''}${guarded ? ' GUARDED' : ''} ${Math.round(dmg)}${proc ? ' +' + STATUS[pr.status].name.toUpperCase() : ''}`, zone === 'head' ? '#ff9a3a' : '#fff');
   }
 }
 
@@ -76,7 +75,8 @@ function dealHit(e, zone, base, w, noise) {
 function hogKill() {
   const it = inv.equip.weapon;
   if (it.base !== 'spear' || it.charges <= 0) return;
-  if (--it.charges <= 0) flash("Ian's Hog has gone limp.", 'bad');
+  it.charges--;
+  flash(it.charges <= 0 ? "Ian's Hog goes limp! Find a Recharge Wand to stiffen it again." : `Ian's Hog: ${it.charges} kill${it.charges === 1 ? '' : 's'} left before it goes limp.`, it.charges <= 0 ? 'bad' : 'info');
 }
 
 function bash() {
@@ -93,7 +93,7 @@ function bash() {
   const stunned = e.addStatus('stun', SHIELD.bashStun);
   if (stunned) discover('status:stun', 'Stun');
   const dx = e.x - player.x, dz = e.z - player.z, d = Math.hypot(dx, dz) || 1;
-  if (!e.boss && !Player.wallHit(floor, e.x + dx / d * SHIELD.bashPush, e.z + dz / d * SHIELD.bashPush, e.r)) { e.x += dx / d * SHIELD.bashPush; e.z += dz / d * SHIELD.bashPush; }
+  if (!e.boss && !e.st.has('stuck') && !Player.wallHit(floor, e.x + dx / d * SHIELD.bashPush, e.z + dz / d * SHIELD.bashPush, e.r)) { e.x += dx / d * SHIELD.bashPush; e.z += dz / d * SHIELD.bashPush; }
   HUD.mark(stunned ? 'BASH +STUN' : 'BASH', '#7fe8ff');
 }
 
@@ -181,7 +181,7 @@ function stealGold(e) {
 function tryDash() {
   if (state !== 'play' || cb.dashCd > 0 || (cb.dash.n < 1 && !dev.on) || cb.eat || cb.draw || knock.m > 0 || player.dashS.t > 0
       || pst.has('stun') || pst.has('daze') || pst.moveMul() < 0.3) return false;
-  if (!dev.on && cb.stamina < TUNE.dashStam) return false;
+  if (!dev.on && cb.stamina < TUNE.dashStam) { cb.exhT = 0.5; return false; }   // too tired: the stamina bar flashes
   spend(TUNE.dashStam); cb.dashCd = TUNE.dashCd; if (cb.dash.n > 0) cb.dash.n--; cb.iframe = PD.dashIframe;
   player.startDash(PD.dashDist, TUNE.dashTime);
   loud(TUNE.dashNoise); Sfx.play('dash');
@@ -344,7 +344,7 @@ function playRage(it) {
 //  core/ranged.js is the pure flight maths; this joins it to the pool and to
 //  the damage rules.
 // ---------------------------------------------------------------------------
-const MAX_STUCK = 14;                 // recoverable arrows lying about (the pool is shared with live shots)
+const MAX_STUCK = BOW.maxStuck;       // recoverable arrows lying about (40; the pool, 64 slots, is shared with live shots)
 
 // An enemy's shot: an archer's arrow, a shaman's hex, a boss's crow, cleaver, bottle or fireball. s: { from (the shooter), kind,
 // speed, x/y/z (muzzle; default the shooter and 1.25 m up), tx/tz (aim; default you), time (an exact lob onto the spot, `speed`
