@@ -9,6 +9,7 @@
 const HUD = (() => {
   const mini = el('mini'), mctx = mini.getContext('2d');
   const MS = mini.width;
+  let mapLegendSet = false;
 
   let logLines = [];
   const LOG_MAX = 7;
@@ -105,23 +106,29 @@ const HUD = (() => {
     mctx.clearRect(0, 0, MS, MS);
     mctx.fillStyle = '#06070a'; mctx.fillRect(0, 0, MS, MS);
 
-    const span = zoom ? Math.max(floor.w, floor.h) : 26;         // tiles across
+    if (!mapLegendSet) { mapLegendSet = true; const lg = document.getElementById('mapLegend'); if (lg) lg.textContent = 'up = facing · N north · hold M: whole floor'; }
+    // Facing: the player looks along (-sin yaw, -cos yaw) in (x, z). Canvas rotate(+yaw) carries that vector to "up",
+    // so the local map turns with you and your arrow always points up. Hold M: whole floor, north up, arrow turns.
+    const span = zoom ? Math.max(floor.w, floor.h) : 18;         // tiles across (the local view is about what you can see: reveal radius is 6)
     const S = MS / span;
+    const ptx = player.x / TILE, ptz = player.z / TILE;
+    const rr = zoom ? span : Math.ceil(span * 0.72) + 1;         // tiles from the player that can reach the canvas (corner of a rotated square)
+    const x0 = Math.max(0, Math.floor(ptx - rr)), x1 = Math.min(floor.w - 1, Math.ceil(ptx + rr));
+    const y0 = Math.max(0, Math.floor(ptz - rr)), y1 = Math.min(floor.h - 1, Math.ceil(ptz + rr));
     mctx.save();
-    mctx.translate(MS / 2, MS / 2);
-    if (!zoom) mctx.rotate(-player.yaw);
-    mctx.translate(-player.x / TILE * S, -player.z / TILE * S);
+    if (zoom) mctx.translate((MS - floor.w * S) / 2, (MS - floor.h * S) / 2);   // whole floor, centred, north up
+    else { mctx.translate(MS / 2, MS / 2); mctx.rotate(player.yaw); mctx.translate(-ptx * S, -ptz * S); }
 
-    for (let y = 0; y < floor.h; y++) for (let x = 0; x < floor.w; x++) {
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       if (!explored[y * floor.w + x]) continue;
       const t = floor.tiles[y * floor.w + x];
       if (t === T_WALL) continue;
-      mctx.fillStyle = t === T_STAIRS ? '#f0c64a' : t === T_START && floor.up ? '#5aa0ff' : t === T_DOOR ? '#c2762c' : '#39414f';   // gold: the way down, blue: the way back up
+      mctx.fillStyle = t === T_STAIRS ? '#f0c64a' : t === T_START && floor.up ? '#5aa0ff' : t === T_DOOR ? '#c2762c' : '#56627a';   // gold: the way down, blue: the way back up
       mctx.fillRect(x * S, y * S, S + 0.6, S + 0.6);
     }
     // wall outline, drawn only beside explored floor, so the map reads as rooms
-    mctx.fillStyle = '#10141c';
-    for (let y = 0; y < floor.h; y++) for (let x = 0; x < floor.w; x++) {
+    mctx.fillStyle = '#1b2130';
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       if (floor.tiles[y * floor.w + x] !== T_WALL) continue;
       let near = false;
       for (const [dx, dy] of NEIGH8) {
@@ -167,19 +174,35 @@ const HUD = (() => {
     }
     mctx.restore();
 
-    // the player, always dead centre
-    mctx.save(); mctx.translate(MS / 2, MS / 2);
-    if (zoom) mctx.rotate(player.yaw);
-    mctx.fillStyle = '#7ce89a';
-    mctx.beginPath(); mctx.moveTo(0, -8); mctx.lineTo(5.5, 7); mctx.lineTo(0, 4); mctx.lineTo(-5.5, 7);
-    mctx.closePath(); mctx.fill();
+    // the player: a bigger arrow with a dark outline and a faint view wedge. Local map: dead centre, always up.
+    // Whole-floor map: at its real spot, turned to the heading (north up: forward is (-sin, -cos) so the angle is -yaw).
+    mctx.save();
+    if (zoom) { mctx.translate((MS - floor.w * S) / 2 + ptx * S, (MS - floor.h * S) / 2 + ptz * S); mctx.rotate(-player.yaw); }
+    else mctx.translate(MS / 2, MS / 2);
+    if (!zoom) {
+      mctx.fillStyle = 'rgba(124,232,154,0.13)';
+      mctx.beginPath(); mctx.moveTo(0, 0); mctx.arc(0, 0, MS * 0.26, -Math.PI / 2 - 0.6, -Math.PI / 2 + 0.6); mctx.closePath(); mctx.fill();
+    }
+    mctx.beginPath(); mctx.moveTo(0, -11); mctx.lineTo(7.5, 9); mctx.lineTo(0, 5); mctx.lineTo(-7.5, 9); mctx.closePath();
+    mctx.lineWidth = 2.5; mctx.strokeStyle = '#06070a'; mctx.stroke();
+    mctx.fillStyle = '#7ce89a'; mctx.fill();
     mctx.restore();
 
-    // a chevron on the rim pointing at the stairs
+    if (!zoom) {
+      // north marker on the rim: world north (0, -z) carried by the same rotate(+yaw)
+      const nx = MS / 2 + Math.sin(player.yaw) * (MS / 2 - 12), ny = MS / 2 - Math.cos(player.yaw) * (MS / 2 - 12);
+      mctx.fillStyle = '#efe6d2'; mctx.font = 'bold 15px "Segoe UI", sans-serif'; mctx.textAlign = 'center'; mctx.textBaseline = 'middle';
+      mctx.lineWidth = 3; mctx.strokeStyle = '#06070a'; mctx.strokeText('N', nx, ny); mctx.fillText('N', nx, ny);
+    }
+
+    // a chevron on the rim pointing at the stairs (local view only, and only once they are off the canvas)
     if (!zoom) {
       const dx = (floor.stairs.x + 0.5) * TILE - player.x, dz = (floor.stairs.y + 0.5) * TILE - player.z;
-      const a = Math.atan2(dx, dz) - player.yaw;
-      const r = MS / 2 - 12;
+      if (Math.hypot(dx, dz) / TILE * S < MS / 2 - 14) return;
+      // same rotate(+yaw) as the map: screen vector (dx cos - dz sin, dx sin + dz cos); the angle from "up" is its atan2(x, -y)
+      const sx = dx * Math.cos(player.yaw) - dz * Math.sin(player.yaw), sy = dx * Math.sin(player.yaw) + dz * Math.cos(player.yaw);
+      const a = Math.atan2(sx, -sy);
+      const r = MS / 2 - 30;
       const px = MS / 2 + Math.sin(a) * r, py = MS / 2 - Math.cos(a) * r;
       mctx.save(); mctx.translate(px, py); mctx.rotate(a);
       mctx.fillStyle = '#f0c64a'; mctx.globalAlpha = 0.85;

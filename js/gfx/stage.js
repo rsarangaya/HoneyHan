@@ -25,15 +25,15 @@ const GRADES = {
 // `shadow` is the colour unlit surfaces fall towards, and it is always the
 // opposite temperature to the floor's fire. That one opposition does more for
 // how a torchlit room reads than any amount of extra light.
-  tavern:   { exposure: 1.30, contrast: 1.16, lift: [0.030, 0.022, 0.015], gain: [1.04, 1.00, 0.94], sat: 1.10, vign: 0.34, fog: 0x120c08, fogD: 0.036, amb: [0.085, 0.068, 0.050], indirect: 1.75, shadow: [0.051, 0.082, 0.139], scatter: 0.017, rim: 0.50 },
-  orchard:  { exposure: 1.30, contrast: 1.18, lift: [0.014, 0.020, 0.038], gain: [0.96, 1.00, 1.06], sat: 1.00, vign: 0.38, fog: 0x0a1020, fogD: 0.032, amb: [0.060, 0.082, 0.130], indirect: 1.65, shadow: [0.037, 0.068, 0.133], scatter: 0.013, rim: 0.62 },
-  library:  { exposure: 1.35, contrast: 1.14, lift: [0.032, 0.025, 0.016], gain: [1.04, 1.00, 0.93], sat: 1.04, vign: 0.32, fog: 0x0e0a08, fogD: 0.034, amb: [0.090, 0.074, 0.054], indirect: 1.80, shadow: [0.048, 0.071, 0.122], scatter: 0.015, rim: 0.46 },
-  cellar:   { exposure: 1.28, contrast: 1.18, lift: [0.020, 0.028, 0.032], gain: [0.97, 1.01, 1.04], sat: 1.12, vign: 0.40, fog: 0x0a0812, fogD: 0.038, amb: [0.058, 0.082, 0.082], indirect: 1.75, shadow: [0.058, 0.051, 0.129], scatter: 0.019, rim: 0.58 },
-  market:   { exposure: 1.38, contrast: 1.12, lift: [0.036, 0.025, 0.012], gain: [1.05, 1.00, 0.92], sat: 1.18, vign: 0.30, fog: 0x140c06, fogD: 0.033, amb: [0.100, 0.075, 0.050], indirect: 1.78, shadow: [0.041, 0.075, 0.136], scatter: 0.015, rim: 0.48 },
-  chapel:   { exposure: 1.28, contrast: 1.18, lift: [0.018, 0.026, 0.042], gain: [0.95, 1.00, 1.07], sat: 0.94, vign: 0.38, fog: 0x0a1018, fogD: 0.031, amb: [0.066, 0.082, 0.122], indirect: 1.68, shadow: [0.044, 0.078, 0.146], scatter: 0.014, rim: 0.66 },
+  tavern:   { exposure: 1.02, contrast: 1.38, lift: [0.014, 0.010, 0.007], gain: [1.04, 1.00, 0.94], sat: 1.10, vign: 0.56, fog: 0x120c08, fogD: 0.036, amb: [0.038, 0.030, 0.022], ambEnv: [0.085, 0.067, 0.049], envGain: 2.60, indirect: 1.45, shadow: [0.051, 0.082, 0.139], scatter: 0.017, rim: 0.50 },
+  orchard:  { exposure: 0.96, contrast: 1.46, lift: [0.006, 0.010, 0.019], gain: [0.96, 1.00, 1.06], sat: 1.00, vign: 0.62, fog: 0x0a1020, fogD: 0.032, amb: [0.022, 0.030, 0.050], ambEnv: [0.049, 0.067, 0.112], envGain: 2.60, indirect: 1.34, shadow: [0.037, 0.068, 0.133], scatter: 0.013, rim: 0.62 },
+  library:  { exposure: 1.08, contrast: 1.32, lift: [0.017, 0.013, 0.008], gain: [1.04, 1.00, 0.93], sat: 1.04, vign: 0.50, fog: 0x0e0a08, fogD: 0.034, amb: [0.040, 0.033, 0.024], ambEnv: [0.090, 0.074, 0.053], envGain: 2.60, indirect: 1.50, shadow: [0.048, 0.071, 0.122], scatter: 0.015, rim: 0.46 },
+  cellar:   { exposure: 0.98, contrast: 1.44, lift: [0.009, 0.013, 0.015], gain: [0.97, 1.01, 1.04], sat: 1.12, vign: 0.64, fog: 0x0a0812, fogD: 0.038, amb: [0.024, 0.034, 0.034], ambEnv: [0.053, 0.076, 0.076], envGain: 2.60, indirect: 1.46, shadow: [0.058, 0.051, 0.129], scatter: 0.019, rim: 0.58 },
+  market:   { exposure: 1.10, contrast: 1.28, lift: [0.019, 0.013, 0.006], gain: [1.05, 1.00, 0.92], sat: 1.18, vign: 0.48, fog: 0x140c06, fogD: 0.033, amb: [0.044, 0.033, 0.022], ambEnv: [0.098, 0.074, 0.049], envGain: 2.60, indirect: 1.48, shadow: [0.041, 0.075, 0.136], scatter: 0.015, rim: 0.48 },
+  chapel:   { exposure: 0.98, contrast: 1.48, lift: [0.008, 0.012, 0.020], gain: [0.95, 1.00, 1.07], sat: 0.94, vign: 0.60, fog: 0x0a1018, fogD: 0.031, amb: [0.028, 0.035, 0.052], ambEnv: [0.063, 0.078, 0.116], envGain: 2.60, indirect: 1.38, shadow: [0.044, 0.078, 0.146], scatter: 0.014, rim: 0.66 },
   // Open air. These two used to fall back to tavern's grade (no entry). Jungle is warm daylight and the brightest theme; the Final Chamber is dark purple but readable.
-  jungle:   { exposure: 1.22, contrast: 1.08, lift: [0.036, 0.044, 0.026], gain: [1.03, 1.02, 0.95], sat: 1.12, vign: 0.22, fog: 0x4a6a46, fogD: 0.020, amb: [0.200, 0.215, 0.170], indirect: 1.60, shadow: [0.050, 0.080, 0.100], scatter: 0.010, rim: 0.34 },
-  final:    { exposure: 1.30, contrast: 1.18, lift: [0.034, 0.016, 0.048], gain: [1.04, 0.96, 1.08], sat: 1.06, vign: 0.40, fog: 0x140a24, fogD: 0.034, amb: [0.080, 0.052, 0.125], indirect: 1.70, shadow: [0.095, 0.050, 0.165], scatter: 0.020, rim: 0.60 },
+  jungle:   { exposure: 1.05, contrast: 1.22, lift: [0.022, 0.028, 0.016], gain: [1.03, 1.02, 0.95], sat: 1.12, vign: 0.34, fog: 0x4a6a46, fogD: 0.020, amb: [0.070, 0.075, 0.060], ambEnv: [0.160, 0.172, 0.136], envGain: 2.40, indirect: 1.45, shadow: [0.050, 0.080, 0.100], scatter: 0.010, rim: 0.34 },
+  final:    { exposure: 1.02, contrast: 1.38, lift: [0.020, 0.010, 0.030], gain: [1.04, 0.96, 1.08], sat: 1.06, vign: 0.52, fog: 0x140a24, fogD: 0.034, amb: [0.034, 0.022, 0.054], ambEnv: [0.098, 0.064, 0.154], envGain: 2.60, indirect: 1.45, shadow: [0.095, 0.050, 0.165], scatter: 0.020, rim: 0.60 },
 };
 
 class Stage {
@@ -65,6 +65,8 @@ class Stage {
       uLightRange: { value: new Float32Array(MAX_LIGHTS).fill(1) },
       uLightCount: { value: 0 },
       uAmbient:    { value: new THREE.Vector3(0.03, 0.025, 0.02) },
+      uAmbientEnv: { value: new THREE.Vector3(0.03, 0.025, 0.02) },
+      uEnvGain:    { value: 1.0 },
       uIndirect:   { value: 1.0 },
       uFogColor:   { value: new THREE.Color(0x120c08) },
       uFogDensity: { value: 0.055 },
@@ -110,11 +112,13 @@ class Stage {
   // Every material the game ever makes comes from here. They differ only in
   // their bone table, so THREE compiles the shader exactly once and every
   // one of them hits the same cached program.
-  makeMaterial({ transparent = false, depthWrite = true, side = THREE.FrontSide } = {}) {
+  // env: true for the world's own meshes (walls, floor, ceiling, doors, lids): they get the brighter ambient and light gain. Held items, creatures, props, drops and projectiles keep env 0.
+  makeMaterial({ transparent = false, depthWrite = true, side = THREE.FrontSide, env = false } = {}) {
     const u = {};
     for (const k in this.shared) u[k] = this.shared[k];      // shared by reference
     u.uBones = { value: Array.from({ length: MAX_BONES }, () => new THREE.Matrix4()) };
     u.uBoneTint = { value: Array.from({ length: MAX_BONES }, () => new THREE.Vector4(1, 1, 1, 0)) };
+    u.uEnv = { value: env ? 1 : 0 };
     u.uOpacity = { value: 1 };                               // per material, so one creature fades without touching the rest
     const m = new THREE.ShaderMaterial({
       uniforms: u, vertexShader: SURFACE_VERT, fragmentShader: SURFACE_FRAG,
@@ -168,6 +172,7 @@ class Stage {
     this.shared.uFogColor.value.setHex(g.fog);
     this.shared.uFogDensity.value = g.fogD;
     this.shared.uAmbient.value.set(...g.amb);
+    this.shared.uAmbientEnv.value.set(...(g.ambEnv || g.amb)); this.shared.uEnvGain.value = g.envGain || 1;
     this.shared.uIndirect.value = g.indirect;
     this.shared.uShadowTint.value.set(...g.shadow);
     this.shared.uScatter.value = g.scatter;
@@ -198,7 +203,7 @@ class Stage {
     P[0].set(px, py, pz);
     const lc = new THREE.Color(lanternColor);
     C[0].set(lc.r * lanternPower, lc.g * lanternPower, lc.b * lanternPower, 0);
-    R[0] = 10.5;
+    R[0] = 8.5;
 
     let k = 1;
     const col = new THREE.Color();

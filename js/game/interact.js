@@ -78,9 +78,11 @@ function updateSearch(dt) {
   else if (cb.draw) { const f = Math.min(1, cb.draw.t / wstats().draw); show(keyName(KEYS.attack), f >= 1 ? 'Release to fire' : 'Drawing…', f * 100); }
   else if (target) show(E, info.label, search && info.time ? Math.min(1, search.t / info.time) * 100 : 0);
   else prompt.style.display = 'none';
-  setSearchBar(search && info && info.time > 0 ? Math.min(1, search.t / info.time) : -1, info && info.label);
+  setSearchBar(search && info && info.time > 0 && !NO_SEARCH_BAR.has(search.o.p.kind) ? Math.min(1, search.t / info.time) : -1, info && info.label);
   return target;
 }
+// Kinds that are not a search: they open their own UI, a conversation or a door, and the prompt bar already shows the hold. Timing is unchanged.
+const NO_SEARCH_BAR = new Set(['altar', 'prayer', 'merchant', 'questnpc', 'door']);
 // The timed-use bar under the prompt (search, open, lockpick, careful search/disarm, doors): fill = progress, hidden (-1) when nothing is being held.
 function setSearchBar(f, label) {
   const b = el('searchBar');

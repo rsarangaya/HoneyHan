@@ -93,7 +93,7 @@ function buildWorld(stage, floor, theme) {
   const solid = (x, y) => x < 0 || y < 0 || x >= w || y >= h || tiles[y * w + x] === T_WALL;
 
   const bones = new BoneTable();
-  const material = stage.makeMaterial();
+  const material = stage.makeMaterial({ env: true });
   bones.attach(material);
   // Open air (theme.sky): no ceiling, and a sky dome on a bone of its own that main.js keeps at the camera (reserved first so a crowded floor never runs it out of bones).
   const skyBone = theme.sky ? bones.alloc(0, 0, 0, 0, {}) : 0;
@@ -330,7 +330,7 @@ function buildWorld(stage, floor, theme) {
   }
   // the mechanism, rune and mist meshes: own material each (same program), never frustum culled (a bone moves the shelf away from its drawn spot)
   const extraMesh = (b, onMat) => {
-    const mat = stage.makeMaterial(), mesh = new THREE.Mesh(b.finish(), mat);
+    const mat = stage.makeMaterial({ env: true }), mesh = new THREE.Mesh(b.finish(), mat);
     mesh.frustumCulled = false; mesh.userData.ownMat = true; group.add(mesh); verts += b.n; tris += b.idx.length / 3;
     if (onMat) onMat(mat);
     return mat;

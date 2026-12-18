@@ -31,7 +31,7 @@ class LightMap {
 
   // emitters: [{ x, z, color (hex), power, range }]  world metres
   // solid(tx, ty) -> true if that tile blocks light
-  bake(emitters, solid, tileSize, ambientFloor = 0.022) {
+  bake(emitters, solid, tileSize, ambientFloor = 0.012) {
     const R = this.res;
     this.em = emitters; this.solid = solid; this.tileSize = tileSize; this.amb = ambientFloor;   // kept so a door or shelf can re-bake a region later (rebake)
     this.accum.fill(0);
@@ -101,7 +101,7 @@ class LightMap {
         // long toe: most of the floor should sit low in the curve, because the
         // AI reads this map to decide how visible the player is. If everywhere
         // is "lit", nowhere is dark, and stealth has nothing to work with.
-        const v = (s / wsum + ambientFloor) * 0.58, i = (r * R + c) * 3 + k;
+        const v = (s / wsum + ambientFloor) * 0.45, i = (r * R + c) * 3 + k;
         d[i] = Math.min(255, Math.pow(v / (1 + v), 1.8) * 2.2 * 255) | 0;
       }
     }

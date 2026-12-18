@@ -80,6 +80,9 @@ uniform vec4  uLightCol[${MAX_LIGHTS}];  // rgb * intensity, a = 1 if the baked 
 uniform float uLightRange[${MAX_LIGHTS}];
 uniform float uLightCount;
 uniform vec3  uAmbient;
+uniform vec3  uAmbientEnv;     // ambient for the world's own surfaces (walls, floor, ceiling): brightens the rooms without touching held items or creatures
+uniform float uEnvGain;        // extra multiplier on the world's total light, same reason
+uniform float uEnv;            // per material: 1 = world mesh, 0 = viewmodel / creature / prop / drop
 uniform float uIndirect;       // how much the baked map contributes as bounce light
 uniform vec3  uFogColor;
 uniform float uFogDensity;
@@ -142,7 +145,7 @@ void main() {
   float height = clamp(1.25 - abs(vWorld.y - 1.6) * 0.17, 0.35, 1.0);
 
   float ao = vCol.a;
-  vec3 lit = uAmbient * ao + baked * (uIndirect * height * (0.45 + 0.55 * ao));
+  vec3 lit = mix(uAmbient, uAmbientEnv, uEnv) * ao + baked * (uIndirect * height * (0.45 + 0.55 * ao));
 
   // ---- the handful of real, flickering, shaded lights ---------------------
   vec3 toFrag = vWorld - uCamPos;
@@ -200,6 +203,7 @@ void main() {
     haze += uLightCol[i].rgb * on * gate * (atan(seg / dperp) / dperp);
   }
 
+  lit *= mix(1.0, uEnvGain, uEnv);
   vec3 col = albedo * lit;
 
   // ---- the colour of the dark ---------------------------------------------

@@ -123,10 +123,10 @@ const NATIVE_SHARE = [0.3, 0.45, 0.6, 0.7, 0.7];
 const MAX_NATIVE_TYPES = 3;                      // commons + signature + elite on one floor
 
 const roomOf = (f, x, y) => f.rooms.find(r => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) || null;
-const nearPoint = (f, x, y, k) => {   // an open tile beside (x, y)
+const nearPoint = (f, x, y, k, ok) => {   // an open tile beside (x, y); ok(x, y) optionally vetoes a tile (spreadEnemies keeps a wolf out of the safe zone)
   for (let j = 0; j < 8; j++) {
     const [dx, dy] = NEIGH8[(k + j) % 8], i = (y + dy) * f.w + x + dx;
-    if (f.tiles[i] === T_FLOOR && !f.blocked[i]) return { x: x + dx, y: y + dy };
+    if (f.tiles[i] === T_FLOOR && !f.blocked[i] && (!ok || ok(x + dx, y + dy))) return { x: x + dx, y: y + dy };
   }
   return { x, y };
 };
@@ -203,6 +203,7 @@ function respawnType(themeName, floorNum, rnd) {
 // spawn points 2 tiles apart and patrol ends 3 tiles apart. spreadEnemies runs after assignEnemyTypes (own seeded rng, so nothing else shifts) and only moves
 // enemies: counts and types are untouched. The respawn system in js/main.js uses the same room rules (spawnRoom, roomCap, roomTiles). ----
 const spawnTune = (k, d) => typeof TUNE !== 'undefined' && TUNE[k] !== undefined ? TUNE[k] : d;
+const SPREAD_TRIES = 16, SAFE_TILES = 4, MIN_GAP = 8 / TILE;   // best-candidate draws per spawn; no spawn within 4 tiles (12 m) of the arrival or the stairs; MIN_GAP: preferred spacing between spawns, 8 m, in tiles
 const NO_SPAWN_THEMES = new Set(['shop', 'lair', 'cell', 'safe']);
 const spawnRoom = (r, i) => i > 0 && !r.locked && !NO_SPAWN_THEMES.has(r.theme);   // rooms[0] is the start room
 const roomCap = r => Math.max(2, Math.floor(r.w * r.h / spawnTune('roomCapTiles', 15)));   // enemies a room holds (a pack counts as 2, a wolf with its handler as 2)
@@ -231,25 +232,33 @@ function spreadEnemies(f, seed, floorNum) {
     else if (wolfOf.has(e)) units.push({ m: [e, wolfOf.get(e)], w: 2, wolf: true });
     else units.push({ m: [e], w: 1 });
   }
-  const load = new Map(ok.map(r => [r, 0]));
-  for (const u of units.slice().sort((a, b) => b.w - a.w)) {   // a room (packs and wolves first: the big units fit worst): the one it had if it has space, else one with space
-    const m = u.m[0], home = roomOf(f, m.x, m.y);
-    let r = load.has(home) && load.get(home) + u.w <= roomCap(home) ? home : null;
-    if (!r) {
-      const open = ok.filter(q => load.get(q) + u.w <= roomCap(q));
-      r = open.length ? open[weightedIndex(rng, open.map(q => roomCap(q) - load.get(q)))] : ok.reduce((a, q) => load.get(q) < load.get(a) ? q : a, ok[0]);   // none has space: the emptiest
-    }
-    load.set(r, load.get(r) + u.w); u.room = r;
-  }
-  const spawns = [], wps = [], d2 = (a, b) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
-  const pick = (r, list, d) => {                          // a random tile of r at least d tiles from everything in list, relaxing d to 0 if the room is too small
-    const t = roomTiles(f, r), n = t.length; if (!n) return null;
+  // Room and spot for each unit by best-candidate sampling: draw SPREAD_TRIES random tiles (rooms weighted by free capacity, none within SAFE_TILES of the
+  // arrival or the stairs) and take the one farthest from every spawn placed so far, so spawns spread over the whole floor instead of piling into a few rooms.
+  // Packs (rats, books) and a wolf with its handler stay together by design.
+  const load = new Map(ok.map(r => [r, 0])), spawns = [], wps = [], d2 = (a, b) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
+  const away = f.start && f.stairs ? [f.start, f.stairs] : [], safe = new Map();
+  const spot = r => { let t = safe.get(r); if (!t) { t = roomTiles(f, r).filter(c => away.every(p => d2(p, c) >= SAFE_TILES * SAFE_TILES)); if (!t.length) t = roomTiles(f, r); safe.set(r, t); } return t; };   // (a room with no safe tile falls back to all of its tiles)
+  const far = ok.filter(r => roomTiles(f, r).some(c => away.every(p => d2(p, c) >= SAFE_TILES * SAFE_TILES))), pool = far.length ? far : ok;
+  const pick = (r, list, d, t = roomTiles(f, r)) => {     // a random tile of t at least d tiles from everything in list, relaxing d to 0 if the room is too small
+    const n = t.length; if (!n) return null;
     const s = rng.int(0, n - 1);
     for (let dd = d; dd >= 0; dd--) for (let j = 0; j < n; j++) { const c = t[(s + j) % n]; if (list.every(p => d2(p, c) >= dd * dd)) return c; }
     return t[s];
   };
-  for (const u of units) {
-    const home = u.room, pause = rng() * 6;
+  const order = units.map((u, i) => [u, i]).sort((a, b) => b[0].w - a[0].w || a[1] - b[1]).map(x => x[0]);   // big units first (they fit worst)
+  for (const u of order) {
+    const open = pool.filter(q => load.get(q) + u.w <= roomCap(q));
+    let home = null, first = null, bd = -1;
+    for (const set of open.length ? (open.length < pool.length ? [open, pool] : [open]) : [pool]) {   // rooms with space first; the rest only if that leaves a spawn closer than MIN_GAP to another
+      if (bd >= MIN_GAP * MIN_GAP) break;
+      for (let k = 0; k < SPREAD_TRIES; k++) {
+        const r = set.length > 1 ? set[weightedIndex(rng, set.map(q => Math.max(1, roomCap(q) - load.get(q))))] : set[0], t = spot(r), c = t[rng.int(0, t.length - 1)];
+        const d = spawns.reduce((m, p) => Math.min(m, d2(p, c)), 1e9);
+        if (d > bd) { bd = d; home = r; first = c; }
+      }
+    }
+    load.set(home, load.get(home) + u.w);
+    const pause = rng() * 6;
     let dest = null;
     if (!u.pack) {                                        // a patrol to another room; if the random pick is the home room, the nearest other one
       dest = rng.pick(ok);
@@ -257,12 +266,14 @@ function spreadEnemies(f, seed, floorNum) {
     }
     u.m.forEach((e, k) => {
       if (k > 0 && u.wolf) return;                        // the wolf copies its handler below
-      const a = pick(home, spawns, 2); spawns.push(a); wps.push(a);
+      const a = k === 0 ? first : pick(home, spawns, 2, spot(home)); spawns.push(a); wps.push(a);
       const b = pick(dest || home, [a, ...wps], 3) || a; wps.push(b);
       e.x = a.x; e.y = a.y; e.route = [{ x: a.x, y: a.y }, { x: b.x, y: b.y }]; e.pause = pause;
     });
     if (u.wolf) {
-      const h = u.m[0], w = u.m[1], a = nearPoint(f, h.x, h.y, 0);
+      const h = u.m[0], w = u.m[1];
+      let a = nearPoint(f, h.x, h.y, 0, (x, y) => away.every(p => d2(p, { x, y }) >= SAFE_TILES * SAFE_TILES));
+      if (a.x === h.x && a.y === h.y) a = nearPoint(f, h.x, h.y, 0);
       w.x = a.x; w.y = a.y; w.route = h.route.map(p => ({ ...p })); w.pause = pause;
     }
   }
