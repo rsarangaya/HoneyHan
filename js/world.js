@@ -12,7 +12,8 @@
 // ============================================================================
 
 const CHUNK = 12;          // tiles per chunk edge
-const UP_RISE = 1.4;         // the way back up rises 1.4 m (upgrades); the way down sinks STAIR_DEPTH
+const LEAF_OUT = 0.13;       // most a leaf wall's blob or trunk may stand out from the wall plane: player radius 0.35 (0.21 leaning) minus a margin, see buildWorld
+const UP_RISE = 1.4;        // the way back up rises 1.4 m (upgrades); the way down sinks STAIR_DEPTH
 
 // ---------------------------------------------------------------------------
 //  Animated parts live in the vertex shader, not the scene graph.
@@ -123,6 +124,44 @@ function buildWorld(stage, floor, theme) {
     // horizontal shadow line to read by. Each projection is a front face plus
     // the single face that catches the dark underneath it: seven quads for a
     // wall that looks built, against three for a wall that looks extruded.
+    // Open-air themes (Orchard 'shrub', Jungle 'tree'): the wall is a leaf wall, not masonry. One dark leaf quad per exposed face (so no stone shows and no sky gap)
+    // with a few blobs poking through it and over the top; deterministic from the tile, no rng. ~60 triangles a face, no stone courses.
+    if (theme.wallStyle === 'shrub' || theme.wallStyle === 'tree') {
+      const tree = theme.wallStyle === 'tree';
+      const leafCore = rgb(tree ? 0x2a5a20 : 0x2a5028), leaf = tree ? [0x2f6a22, 0x3f7a2a, 0x4a8a30, 0x27581c] : [0x2f5a2e, 0x386a36, 0x27502e, 0x3f7440];
+      let di = 0;
+      for (const [dx, dy, nx, nz] of [[1, 0, 1, 0], [-1, 0, -1, 0], [0, 1, 0, 1], [0, -1, 0, -1]]) {
+        const hs = (x * 7 + y * 13 + di++ * 5) >>> 0;
+        if (solid(x + dx, y + dy)) continue;
+        const px = cx + nx * TILE / 2, pz = cz + nz * TILE / 2, ax = -nz, az = nx;   // plane centre; ax,az run along the wall
+        const at = (out, along) => [px + nx * out + ax * along, pz + nz * out + az * along];
+        b.face(TILE, WALL_H, st.cloth, leafCore, px, WALL_H / 2, pz, nx, 0, nz);
+        // Nothing here may stand more than LEAF_OUT m proud of the wall plane (and nothing may overhang the tile's ends): the player's camera can get no closer to a wall than
+        // radius 0.35 (0.21 when leaning), so a clipped blob or a trunk this close can never reach the near plane. Blobs are squeezed into that slab (Batch.blob clip); the
+        // bulk of each lump sits above and inside the wall, which is what makes the top line lumpy.
+        const clip = { nx, nz, px, pz, lim: LEAF_OUT, back: TILE - LEAF_OUT, half: TILE / 2 };
+        // canopy roll over the top (reaches above the wall): a wide blob on every other face, so neighbours overlap and the top line stays continuous but lumpy; a mid-height bulge on one face in four
+        if ((x + y + di) % 2 === 0) {
+          const [bx, bz] = at(-0.9, ((hs % 5) - 2) * 0.3);
+          b.blob(1.9, st.cloth, rgb(leaf[hs % 4], 1.05), bx, WALL_H - 0.2, bz, hs * 31 + 1, 0.5, clip, 2, 5);
+        }
+        if (hs % 8 === 1) {
+          const [bx, bz] = at(-0.8, (((hs >> 3) % 5) - 2) * 0.3);
+          b.blob(1.4, st.cloth, rgb(leaf[(hs + 1) % 4], 0.92), bx, Math.max(1.2, WALL_H * 0.4), bz, hs * 31 + 2, 0.75, clip, 2, 5);
+        }
+        if (!tree && hs % 10 === 3) {   // an apple tree standing in the hedge: trunk and a big canopy above
+          let [bx, bz] = at(-0.15, 0.3);
+          b.cyl(0.2, 0.28, WALL_H * 0.7, 5, st.plank, rgb(0x4a3422), bx, WALL_H * 0.35, bz);
+          [bx, bz] = at(0.0, 0.3);
+          b.blob(1.7, st.cloth, rgb(leaf[(hs + 2) % 4], 1.1), bx, WALL_H + 0.3, bz, hs * 31 + 3, 0.6, clip, 2, 5);
+        }
+        if (tree) {
+          if (hs % 4 === 0) { const [bx, bz] = at(-0.15, (((hs >> 2) % 5) - 2) * 0.4); b.cyl(0.2, 0.28, WALL_H * 0.85, 4, st.plank, rgb(0x4a3422, 0.9), bx, WALL_H * 0.425, bz); }
+          if (hs % 3 !== 1) { const [bx, bz] = at(0.04, (((hs >> 4) % 5) - 2) * 0.5); b.face(0.14, 1.8, st.cloth, rgb(hs % 2 ? 0x3f7a2a : 0x2f6a22), bx, WALL_H - 1.6, bz, nx, 0, nz); }   // a hanging vine, one flat strip
+        }
+      }
+      continue;
+    }
     const PLINTH = 0.46, BAND_Y = WALL_H * 0.62, BAND_H = 0.16, LIP = 0.2;
     const OUT_P = 0.075, OUT_B = 0.05;
     const plinthCol = rgb(theme.wall, 0.5);

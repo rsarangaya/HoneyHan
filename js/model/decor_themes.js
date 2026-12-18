@@ -314,7 +314,7 @@ const THEME_DECOR = {
       b.ell(s, s * 0.8, s, st.cloth, leaf[Math.floor(rng() * 3)], x, y, z, rng() * 3);
     for (let i = 0; i < 7; i++) {
       const a = rng() * 6.28;
-      b.ell(0.14, 0.14, 0.14, st.clay, rgb(0xb02a2a), Math.cos(a) * 1.0, 2.0 + rng() * 0.5, Math.sin(a) * 1.0);
+      b.ell(0.14, 0.14, 0.14, st.clay, rgb(0xb02a2a), Math.cos(a) * 1.0, 2.0 + rng() * 0.5, Math.sin(a) * 1.0, 0, 3, 6);
     }
   },
   hedge(b, d, { st, rng }) {
@@ -330,7 +330,7 @@ const THEME_DECOR = {
     b.cyl(0.12, 0.1, 0.2, 8, st.plank, P.wood2, 0.2, 1.1, 0);
   },
   fruit(b, d, { st, rng }) {
-    for (let i = 0; i < 5; i++) b.ell(0.15, 0.13, 0.15, st.clay, rgb(i % 2 ? 0xb02a2a : 0xc8b030), (rng() - 0.5) * 2.2, 0.07, (rng() - 0.5) * 2.2);
+    for (let i = 0; i < 5; i++) b.ell(0.15, 0.13, 0.15, st.clay, rgb(i % 2 ? 0xb02a2a : 0xc8b030), (rng() - 0.5) * 2.2, 0.07, (rng() - 0.5) * 2.2, 0, 3, 6);
   },
   fireflies(b, d, { rng }) {
     for (let i = 0; i < 7; i++) b.box(0.05, 0.05, 0.05, glowSt(1), rgb(0xd8ff70), (rng() - 0.5) * 2.4, 0.5 + rng() * 1.6, (rng() - 0.5) * 2.4);

@@ -987,7 +987,7 @@ function frameBody(now) {
   // The player carries a small, warm, almost-spent light. It is deliberately
   // weak: it keeps your feet visible and nothing else, so the floor's own
   // torches do the describing and the dark stays dark.
-  const lanternPower = 0.80 + (cb.atk ? 0.25 : 0);
+  const lanternPower = 1.15 +(cb.atk ? 0.25 : 0);
   stage.updateLights(world.emitters, camera.position.x, camera.position.y, camera.position.z,
                      0xffd2a0, lanternPower, t);
 

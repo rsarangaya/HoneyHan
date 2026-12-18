@@ -230,10 +230,11 @@ class Batch {
   }
 
   // Irregular lump: rubble, rocks, bread, mushrooms. Deterministic from seed.
-  blob(r, st, rgb, x = 0, y = 0, z = 0, seed = 1, squash = 1) {
-    this._grow(90);
+  // clip (optional, leaf walls): { nx, nz, px, pz, lim, back, half } squeezes every vertex into a slab: at most `lim` m out along the horizontal normal (nx, nz) from the plane point (px, pz),
+  // at most `back` m behind it (so a lump cannot leak through a thin wall's far side), and within +-half along the plane. The corridor-side surface therefore stays a fixed, small distance from the wall, so a first-person camera can never end up inside it.
+  blob(r, st, rgb, x = 0, y = 0, z = 0, seed = 1, squash = 1, clip = null, RINGS = 3, SEG = 6) {
+    this._grow(RINGS * SEG * 4 + 8);
     const rnd = makeRng(seed >>> 0);
-    const RINGS = 3, SEG = 6;
     const pts = [];
     for (let i = 0; i <= RINGS; i++) {
       const phi = i / RINGS * Math.PI;
@@ -241,9 +242,16 @@ class Batch {
       for (let j = 0; j <= SEG; j++) {
         const th = j / SEG * Math.PI * 2;
         const jag = 0.68 + rnd() * 0.5;
-        row.push([Math.sin(phi) * Math.cos(th) * r * jag,
-                  Math.cos(phi) * r * jag * squash,
-                  Math.sin(phi) * Math.sin(th) * r * jag]);
+        const p = [Math.sin(phi) * Math.cos(th) * r * jag,
+                   Math.cos(phi) * r * jag * squash,
+                   Math.sin(phi) * Math.sin(th) * r * jag];
+        if (clip) {
+          const dx = x + p[0] - clip.px, dz = z + p[2] - clip.pz;
+          const out = dx * clip.nx + dz * clip.nz, al = -dx * clip.nz + dz * clip.nx;
+          const eo = out > clip.lim ? out - clip.lim : out < -clip.back ? out + clip.back : 0, ea = al > clip.half ? al - clip.half : al < -clip.half ? al + clip.half : 0;
+          p[0] -= eo * clip.nx - ea * clip.nz; p[2] -= eo * clip.nz + ea * clip.nx;
+        }
+        row.push(p);
       }
       row[SEG] = row[0];
       pts.push(row);
@@ -281,8 +289,8 @@ class Batch {
   }
 
   // Smooth ellipsoid (w, h, d are full sizes): sacks, boulders, bushes, fruit.
-  ell(w, h, d, st, rgb, x = 0, y = 0, z = 0, ry = 0) {
-    const R = 5, S = 8, a = w / 2, bb = h / 2, c = d / 2;
+  ell(w, h, d, st, rgb, x = 0, y = 0, z = 0, ry = 0, R = 5, S = 8) {   // R, S: rings and segments (small fruit does not need 80 triangles)
+    const a = w / 2, bb = h / 2, c = d / 2;
     this.push(x, y, z, ry);
     this._grow((R + 1) * (S + 1));
     const base = this.n;
